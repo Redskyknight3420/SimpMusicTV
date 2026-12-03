@@ -43,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -114,10 +115,12 @@ import com.maxrave.simpmusic.ui.icon.PlayArrow
 import com.maxrave.simpmusic.ui.icon.QueueMusic
 import com.maxrave.simpmusic.ui.icon.Repeat
 import com.maxrave.simpmusic.ui.icon.Search
+import com.maxrave.simpmusic.ui.icon.Settings
 import com.maxrave.simpmusic.ui.icon.Shuffle
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.icon.SkipNext
 import com.maxrave.simpmusic.ui.icon.SkipPrevious
+import com.maxrave.simpmusic.ui.screen.home.SettingScreenTVHost
 import com.maxrave.simpmusic.viewModel.HomeViewModel
 import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
 import com.maxrave.simpmusic.viewModel.SearchViewModel
@@ -168,6 +171,7 @@ private enum class TvSection {
     Home,
     Search,
     Library,
+    Settings,
 }
 
 @Composable
@@ -369,6 +373,14 @@ fun TvApp(viewModel: SharedViewModel) {
                         viewModel = homeViewModel,
                         onOpenContent = openContent,
                     )
+
+                TvSection.Settings ->
+                    // The app's own settings screen, hosted whole — every setting the phone app has,
+                    // rather than a second, smaller copy of them written here. This shell has no
+                    // navigation graph, so the host builds one for it (SettingScreenTVHost).
+                    Box(Modifier.fillMaxSize().padding(top = 86.dp)) {
+                        SettingScreenTVHost()
+                    }
             }
 
             playlistContent?.let { content ->
@@ -442,7 +454,14 @@ fun TvApp(viewModel: SharedViewModel) {
                     onShuffle = { viewModel.onUIEvent(UIEvent.Shuffle) },
                     onRepeat = { viewModel.onUIEvent(UIEvent.Repeat) },
                     onSeek = { position ->
-                        viewModel.onUIEvent(UIEvent.UpdateProgress(position.toFloat()))
+                        // Percent, not milliseconds: UpdateProgress takes 0..100 and clamps, so a
+                        // position in ms was read as "several thousand percent", jumped to the end
+                        // of the track, and the player left it — which is the skip to the next
+                        // song (or the restart) that the ten-second jump produced.
+                        val length = total.coerceAtLeast(1L)
+                        viewModel.onUIEvent(
+                            UIEvent.UpdateProgress(position.coerceIn(0L, length) * 100f / length),
+                        )
                     },
                     onPrevious = { send(PlayerEvent.Previous) },
                     onPlayPause = { send(PlayerEvent.PlayPause) },
@@ -605,6 +624,12 @@ private fun TvTopBar(
                 selected = section == TvSection.Library,
                 icon = { Icon(SimpIcons.LibraryMusic, contentDescription = null) },
                 onClick = { onSelect(TvSection.Library) },
+            )
+            TvTopNavItem(
+                label = "Settings",
+                selected = section == TvSection.Settings,
+                icon = { Icon(SimpIcons.Settings, contentDescription = null) },
+                onClick = { onSelect(TvSection.Settings) },
             )
         }
         TvProfilePill(
@@ -1527,6 +1552,10 @@ private fun TvPlaylistScreen(
     var tracks by remember(content) { mutableStateOf<List<Track>>(emptyList()) }
     var continuation by remember(content) { mutableStateOf<String?>(null) }
     var loading by remember(content) { mutableStateOf(true) }
+    // Which of the two buttons started the queue: the one that did is the green one, and the other
+    // goes back to a plain outline. Both green made them read as two equal choices, when only one
+    // describes what is actually playing.
+    var startedShuffled by remember(content) { mutableStateOf(false) }
     val playAllFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -1601,30 +1630,53 @@ private fun TvPlaylistScreen(
                 // is the first one in a random order — the playlist had only the one button, so a
                 // shuffled play meant pressing Play all and then finding the shuffle control in the
                 // player.
+                //
+                // One green, one outlined: whichever started the queue is filled, and the other is a
+                // plain button beside it. Both filled read as two equal choices, when only one of
+                // them says how the queue that is playing was built.
                 Row(
                     Modifier.padding(top = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Button(
-                        onClick = {
-                            if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, continuation)
-                        },
-                        modifier = Modifier.focusRequester(playAllFocus),
-                    ) {
-                        Text("Play all")
+                    val playAllNow: () -> Unit = {
+                        startedShuffled = false
+                        if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, continuation)
                     }
-                    Button(
-                        onClick = {
-                            if (tracks.isNotEmpty()) onPlayTracks(tracks.shuffled(), 0, continuation)
-                        },
-                    ) {
-                        Icon(
-                            SimpIcons.Shuffle,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text("Shuffle", modifier = Modifier.padding(start = 8.dp))
+                    val shuffleNow: () -> Unit = {
+                        startedShuffled = true
+                        if (tracks.isNotEmpty()) onPlayTracks(tracks.shuffled(), 0, continuation)
+                    }
+                    if (startedShuffled) {
+                        OutlinedButton(
+                            onClick = playAllNow,
+                            modifier = Modifier.focusRequester(playAllFocus),
+                        ) {
+                            Text("Play all")
+                        }
+                        Button(onClick = shuffleNow) {
+                            Icon(
+                                SimpIcons.Shuffle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text("Shuffle", modifier = Modifier.padding(start = 8.dp))
+                        }
+                    } else {
+                        Button(
+                            onClick = playAllNow,
+                            modifier = Modifier.focusRequester(playAllFocus),
+                        ) {
+                            Text("Play all")
+                        }
+                        OutlinedButton(onClick = shuffleNow) {
+                            Icon(
+                                SimpIcons.Shuffle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text("Shuffle", modifier = Modifier.padding(start = 8.dp))
+                        }
                     }
                 }
             }
@@ -1935,7 +1987,11 @@ private fun TvNowPlayingScreen(
                     LyricsView(
                         lyricsData = lyricsData,
                         timeLine = timelineFlow,
-                        onLineClick = { position -> onSeek(position.toLong()) },
+                        // Already a percentage: a line's position comes out of the renderer as
+                        // 0..100 of the track, which is exactly what UpdateProgress takes.
+                        onLineClick = { fraction ->
+                            viewModel.onUIEvent(UIEvent.UpdateProgress(fraction))
+                        },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         showScrollShadows = false,
                         backgroundColor = SpotifyBackground,
