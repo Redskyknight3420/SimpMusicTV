@@ -95,7 +95,9 @@ import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
 import com.maxrave.domain.repository.SongRepository
 import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.toTrack
-import com.maxrave.simpmusic.expect.ui.LoginSyncDialog
+import com.maxrave.simpmusic.expect.ui.PlatformWebView
+import com.maxrave.simpmusic.expect.ui.createWebViewCookieManager
+import com.maxrave.simpmusic.expect.ui.rememberWebViewState
 import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
 import com.maxrave.simpmusic.ui.icon.DarkMode
@@ -117,6 +119,7 @@ import com.maxrave.simpmusic.ui.icon.SkipPrevious
 import com.maxrave.simpmusic.viewModel.HomeViewModel
 import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
 import com.maxrave.simpmusic.viewModel.SearchViewModel
+import com.maxrave.simpmusic.viewModel.SettingsViewModel
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import com.maxrave.simpmusic.viewModel.UIEvent
 import com.maxrave.simpmusic.ui.screen.login.WELCOME_ACCOUNT_NAME_KEY
@@ -175,10 +178,13 @@ fun TvApp(viewModel: SharedViewModel) {
     // "Who's listening?" on a first launch, and the account page the profile pill opens later.
     var showAccountPage by rememberSaveable { mutableStateOf(false) }
     var accountPageFirstRun by rememberSaveable { mutableStateOf(false) }
-    // Pairing: the app's own "sign in from another device" scan.
-    var showLoginSync by rememberSaveable { mutableStateOf(false) }
+    // Signing in: YouTube's own page, in the app's WebView — the same login the phone app has.
+    var showLogin by rememberSaveable { mutableStateOf(false) }
     // Blackout: the page goes black and the player is left running.
     var blackout by rememberSaveable { mutableStateOf(false) }
+    // Bumped whenever a page that had the focus closes, so the screen behind takes it back: focus
+    // held by a card that is gone leaves the D-pad with nowhere to go, and Home looks frozen.
+    var focusTick by remember { mutableStateOf(0) }
 
     LaunchedEffect(dataStoreManager) {
         // Asked once. The flag is written the moment a choice is made, so a TV that was already
@@ -193,7 +199,15 @@ fun TvApp(viewModel: SharedViewModel) {
         scope.launch { dataStoreManager.putString(WELCOME_SEEN_KEY, TRUE) }
         showAccountPage = false
         accountPageFirstRun = false
-        if (openLogin) showLoginSync = true
+        showLogin = openLogin
+        // Gives the focus back only after the page has left, so there is something to take it: a
+        // card that disappears while it holds the focus leaves the D-pad pressing into nothing, and
+        // the screen behind looks frozen even though it scrolls.
+        focusTick++
+        scope.launch {
+            delay(40)
+            runCatching { menuFocus.requestFocus() }
+        }
     }
 
     val playTrack: (Track) -> Unit = { track ->
@@ -275,6 +289,7 @@ fun TvApp(viewModel: SharedViewModel) {
                     TvHomeScreen(
                         viewModel = homeViewModel,
                         menuFocus = menuFocus,
+                        focusTick = focusTick,
                         onOpenContent = openContent,
                         onPlayAll = { item ->
                             item.playAllEndpoint?.let { endpoint ->
@@ -390,11 +405,20 @@ fun TvApp(viewModel: SharedViewModel) {
                 )
             }
 
-            // Signing in: the app's own pairing flow, which takes the account from another device.
-            // The TV has no keyboard to type a YouTube password with, and a code of its own would be
-            // a sign-in that does not exist yet — this is the flow the app already has.
-            if (showLoginSync) {
-                LoginSyncDialog(onDismiss = { showLoginSync = false })
+            // Signing in: YouTube's own page, in the app's WebView — the same login the phone app
+            // has. What this opened before was the camera pairing, and a TV has no camera: it asked
+            // for a QR code to scan that could never appear on screen.
+            if (showLogin) {
+                TvYouTubeLoginPanel(
+                    onDone = {
+                        showLogin = false
+                        focusTick++
+                    },
+                    onCancel = {
+                        showLogin = false
+                        focusTick++
+                    },
+                )
             }
         }
     }
@@ -629,7 +653,7 @@ private fun TvAccountPage(
             }
             TvActionCard(
                 title = "Log in to YouTube",
-                subtitle = "Another device signs this TV in",
+                subtitle = "Sign in on this TV",
                 modifier =
                     Modifier
                         .width(460.dp)
@@ -695,6 +719,69 @@ private fun TvActionCard(
     }
 }
 
+/**
+ * YouTube's own sign-in page ON the TV: the app's WebView, the same page the phone app opens.
+ *
+ * Not the camera pairing: that is a scanner, a TV has no camera, and it is exactly the page that
+ * asked for a QR code to scan that could never appear.
+ *
+ * The cookie is taken once YouTube Music's own page loads and stored as the account, which is the
+ * hand-over the phone app does — one login, read by the section behind this page when it reloads.
+ */
+@Composable
+private fun TvYouTubeLoginPanel(
+    onDone: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val settingsViewModel: SettingsViewModel = koinViewModel()
+    val scope = rememberCoroutineScope()
+    val state = rememberWebViewState()
+    var failed by remember { mutableStateOf(false) }
+
+    // The WebView takes every key while it is on screen, so a remote has no button of ours to reach:
+    // Back is the way out of a page that cannot be signed in on this TV.
+    BackHandler(enabled = true) { onCancel() }
+
+    Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
+        PlatformWebView(
+            state,
+            Config.LOG_IN_URL,
+            aboveContent = {},
+            clearCookies = true,
+        ) { url ->
+            if (url == Config.YOUTUBE_MUSIC_MAIN_URL) {
+                scope.launch {
+                    val cookie =
+                        createWebViewCookieManager()
+                            .getCookie(url)
+                            .takeIf { it.isNotEmpty() }
+                    val success = cookie?.let { settingsViewModel.addAccount(it) } ?: false
+                    createWebViewCookieManager().removeAllCookies()
+                    if (success) {
+                        onDone()
+                    } else {
+                        failed = true
+                    }
+                }
+            }
+        }
+        // Above the page, and focusable, so the remote can leave at any point — not only by Back.
+        Row(Modifier.align(Alignment.TopEnd).padding(16.dp)) {
+            TvControlButton(onClick = onCancel) {
+                Icon(SimpIcons.ArrowBackIosNew, contentDescription = "Back")
+            }
+        }
+        if (failed) {
+            Text(
+                "Sign-in did not finish. Try again.",
+                color = SpotifyGreen,
+                fontSize = 16.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun TvTopNavItem(
     label: String,
@@ -739,6 +826,7 @@ private fun TvHomeScreen(
     menuFocus: FocusRequester,
     onOpenContent: (Content) -> Unit,
     onPlayAll: (HomeItem) -> Unit,
+    focusTick: Int = 0,
 ) {
     val homeItems by viewModel.homeItemList.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
@@ -746,6 +834,14 @@ private fun TvHomeScreen(
     LaunchedEffect(Unit) {
         delay(220)
         runCatching { heroFocus.requestFocus() }
+    }
+    // A page over this one closed and took the focus with it: take it back here, or the D-pad has
+    // nowhere to go — the screen is visible and scrolls, but no press reaches anything on it.
+    LaunchedEffect(focusTick) {
+        if (focusTick > 0) {
+            delay(120)
+            runCatching { heroFocus.requestFocus() }
+        }
     }
     val quick =
         homeItems
@@ -1678,7 +1774,11 @@ private fun TvNowPlayingScreen(
 
         // Blackout: the whole page painted black while the player is left exactly as it was, so the
         // music carries on and the screen stops being a light in a dark room. Declared last, so it
-        // covers the queue and the lyrics too; OK brings the page back.
+        // covers the queue and the lyrics too.
+        //
+        // ANY key down turns it off, not just OK and Back: a remote's first press is whatever
+        // button the hand lands on, and a night screen that only answered one of them read as dead.
+        // The key is consumed, so the press that wakes the page does not also act on it.
         //
         // Focused, not clickable: on a remote the press IS the key event, and a clickable overlay
         // would see the same OK as a click as well and toggle twice — in and out at once.
@@ -1691,13 +1791,7 @@ private fun TvNowPlayingScreen(
                     .background(Color.Black)
                     .focusRequester(exitFocus)
                     .onKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown &&
-                            (
-                                event.key == Key.DirectionCenter ||
-                                    event.key == Key.Enter ||
-                                    event.key == Key.Back
-                            )
-                        ) {
+                        if (event.type == KeyEventType.KeyDown) {
                             onToggleBlackout()
                             true
                         } else {
