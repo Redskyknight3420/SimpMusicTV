@@ -416,7 +416,7 @@ fun TvApp(viewModel: SharedViewModel) {
                     // list of big focusable rows, and every one of them is a switch the TV reads.
                     TvSettingsScreen(
                         accountName = accountName.orEmpty(),
-                        country = country,
+                        country = country.orEmpty(),
                         glassBackdrop = glassBackdrop == TRUE,
                         nowPlayingPill = nowPlayingPill == TRUE,
                         onSetCountry = { settingsViewModel.changeLocation(it) },
