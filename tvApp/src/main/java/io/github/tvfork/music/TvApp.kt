@@ -41,10 +41,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -74,6 +76,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -90,12 +93,14 @@ import com.maxrave.domain.data.model.home.Content
 import com.maxrave.domain.data.model.home.HomeItem
 import com.maxrave.domain.data.model.searchResult.songs.SongsResult
 import com.maxrave.domain.data.model.streams.TimeLine
+import com.maxrave.domain.data.model.streams.YouTubeWatchEndpoint
 import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.domain.mediaservice.handler.PlayerEvent
 import com.maxrave.domain.mediaservice.handler.PlaylistType
 import com.maxrave.domain.mediaservice.handler.QueueData
 import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
+import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.repository.SongRepository
 import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.toTrack
@@ -126,7 +131,9 @@ import com.maxrave.simpmusic.ui.icon.Shuffle
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.icon.SkipNext
 import com.maxrave.simpmusic.ui.icon.SkipPrevious
+import com.maxrave.simpmusic.ui.icon.Tune
 import com.maxrave.simpmusic.expect.openUrl
+import com.maxrave.simpmusic.extension.findActivity
 import com.maxrave.simpmusic.viewModel.HomeViewModel
 import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
 import com.maxrave.simpmusic.viewModel.SearchViewModel
@@ -143,14 +150,124 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 
-private val SpotifyGreen = Color(0xFF1ED760)
-private val SpotifyBlack = Color(0xFF000000)
-private val SpotifyBackground = Color(0xFF121212)
-private val SpotifySurface = Color(0xFF232323)
-private val SpotifySurfaceHover = Color(0xFF2A2A2A)
-private val SpotifySubtext = Color(0xFFB3B3B3)
-private val SpotifyLine = Color(0xFF4D4D4D)
+// The colours every page is drawn with, as snapshot state rather than constants: the theme is a
+// setting of the TV, and one picked there has to repaint the whole shell at once instead of waiting
+// for the next launch. The names stay the ones every page already draws with.
+private var SpotifyGreen by mutableStateOf(Color(0xFF1ED760))
+private var SpotifyBlack by mutableStateOf(Color(0xFF000000))
+private var SpotifyBackground by mutableStateOf(Color(0xFF121212))
+private var SpotifySurface by mutableStateOf(Color(0xFF232323))
+private var SpotifySurfaceHover by mutableStateOf(Color(0xFF2A2A2A))
+private var SpotifySubtext by mutableStateOf(Color(0xFFB3B3B3))
+private var SpotifyLine by mutableStateOf(Color(0xFF4D4D4D))
 private val CoverShape = RoundedCornerShape(8.dp)
+
+/** One theme of the TV: what Settings lists it as, and the seven colours it repaints the shell in. */
+private data class TvTheme(
+    val id: String,
+    val name: String,
+    val accent: Color,
+    val black: Color,
+    val background: Color,
+    val surface: Color,
+    val surfaceHover: Color,
+    val subtext: Color,
+    val line: Color,
+)
+
+/**
+ * The themes the TV offers. Every one of them is dark: the screen is watched across a room, and a light
+ * page at night is the one thing a TV app must not put on it.
+ */
+private val TvThemes =
+    listOf(
+        TvTheme(
+            id = "green",
+            name = "Green",
+            accent = Color(0xFF1ED760),
+            black = Color(0xFF000000),
+            background = Color(0xFF121212),
+            surface = Color(0xFF232323),
+            surfaceHover = Color(0xFF2A2A2A),
+            subtext = Color(0xFFB3B3B3),
+            line = Color(0xFF4D4D4D),
+        ),
+        TvTheme(
+            id = "midnight",
+            name = "Midnight",
+            accent = Color(0xFF4C8DFF),
+            black = Color(0xFF04070F),
+            background = Color(0xFF0A1120),
+            surface = Color(0xFF141C2C),
+            surfaceHover = Color(0xFF1B2437),
+            subtext = Color(0xFF9BA9C4),
+            line = Color(0xFF2A3852),
+        ),
+        TvTheme(
+            id = "sunset",
+            name = "Sunset",
+            accent = Color(0xFFFFB020),
+            black = Color(0xFF0B0704),
+            background = Color(0xFF17100A),
+            surface = Color(0xFF241A10),
+            surfaceHover = Color(0xFF2E2216),
+            subtext = Color(0xFFC8B29A),
+            line = Color(0xFF4A3826),
+        ),
+        TvTheme(
+            id = "rose",
+            name = "Rose",
+            accent = Color(0xFFFF4D8D),
+            black = Color(0xFF0C0409),
+            background = Color(0xFF150A10),
+            surface = Color(0xFF25131B),
+            surfaceHover = Color(0xFF2F1A23),
+            subtext = Color(0xFFC7A6B2),
+            line = Color(0xFF4C2836),
+        ),
+        TvTheme(
+            id = "ocean",
+            name = "Ocean",
+            accent = Color(0xFF22D3C5),
+            black = Color(0xFF020D0D),
+            background = Color(0xFF051817),
+            surface = Color(0xFF0A2523),
+            surfaceHover = Color(0xFF0E2F2C),
+            subtext = Color(0xFF8FB8B4),
+            line = Color(0xFF1B3E3B),
+        ),
+        TvTheme(
+            id = "mono",
+            name = "Mono",
+            accent = Color(0xFFF2F2F2),
+            black = Color(0xFF000000),
+            background = Color(0xFF0E0E0E),
+            surface = Color(0xFF1C1C1C),
+            surfaceHover = Color(0xFF262626),
+            subtext = Color(0xFF9E9E9E),
+            line = Color(0xFF383838),
+        ),
+    )
+
+private const val TV_THEME_DEFAULT = "green"
+
+/** The theme stored under [id], or the default one when the TV holds an id no build offers. */
+private fun tvTheme(id: String?): TvTheme = TvThemes.firstOrNull { it.id == id } ?: TvThemes.first()
+
+/**
+ * Paints the shell in [id]'s colours. It runs once the stored theme is read and again when a new one is
+ * picked, and the seven colours above are state, so every page reads them again as it draws.
+ */
+private fun applyTvTheme(id: String?) {
+    val theme = tvTheme(id)
+    SpotifyGreen = theme.accent
+    SpotifyBlack = theme.black
+    SpotifyBackground = theme.background
+    SpotifySurface = theme.surface
+    SpotifySurfaceHover = theme.surfaceHover
+    SpotifySubtext = theme.subtext
+    SpotifyLine = theme.line
+}
 
 // The splash: held at least this long so it never flashes for a fraction of a second, and never
 // longer than the cap — a Home that never answers must not leave the logo on screen forever. Both
@@ -165,6 +282,13 @@ private const val SPLASH_FADE_MS = 420
 private const val TV_GLASS_BACKDROP_KEY = "tv_glass_backdrop"
 private const val TV_NOW_PLAYING_PILL_KEY = "tv_now_playing_pill"
 
+// The podcasts page: YouTube Music's own discovery page for the country, and the only page that
+// lists the shows popular there — YouTube's chart carries a podcast shelf in the US alone.
+private const val TV_PODCASTS_PAGE = "FEmusic_podcasts"
+
+// The theme the TV is drawn in: read at launch so the pages come back in the colours they were left in.
+private const val TV_THEME_KEY = "tv_theme"
+
 /**
  * The first WebView under [view], or null. The sign-in page is an Android View living inside the
  * Compose tree, and that View is what has to take the system focus for the remote to reach it.
@@ -178,6 +302,58 @@ private fun findWebView(view: android.view.View): android.webkit.WebView? {
     }
     return null
 }
+
+/**
+ * The page a card opens: what its header says, and the playlist the queue behind it is built
+ * from. [playlistId] is the id YouTube takes for that queue — a chart card's "VL…" browse id, or
+ * the "OLAK…" playlist an album's play button points at.
+ */
+private data class TvPlaylistRef(
+    val title: String,
+    val artwork: String?,
+    val playlistId: String,
+)
+
+/**
+ * One card of the signed-out library: a chart playlist or top artist of the country, an album it
+ * released there, or a show from its podcasts page.
+ *
+ * [playlistId] is a playlist the card opens a page for; [browseId] is an artist's channel ("UC…")
+ * or a podcast show ("MPSPP…"), whose songs or episodes are played when the card is pressed.
+ */
+private data class TvLibraryCardItem(
+    val title: String,
+    val artwork: String?,
+    val playlistId: String? = null,
+    val browseId: String? = null,
+)
+
+/** An artist's card carries its channel, not a playlist: it is played, not opened. */
+private fun TvLibraryCardItem.isArtist(): Boolean = playlistId == null && browseId?.startsWith("UC") == true
+
+/** The playlist a podcast show's "MPSPP…" page plays its episodes from. */
+private fun podcastPlaylistId(showId: String): String = "P" + showId.drop(5)
+
+/** A card for [this] Home row: its playlist page, an artist's channel, or a podcast show. */
+private fun Content.toLibraryCard(): TvLibraryCardItem? {
+    val id = playEndpoint?.playlistId ?: playlistId ?: browseId ?: return null
+    return when {
+        // An artist's channel and a show's page carry no playlist of their own, so the card
+        // remembers which page holds what it would play.
+        id.startsWith("UC") -> TvLibraryCardItem(title, thumbnails.lastOrNull()?.url, browseId = id)
+        id.startsWith("MPSPP") -> TvLibraryCardItem(title, thumbnails.lastOrNull()?.url, browseId = id)
+        else -> TvLibraryCardItem(title, thumbnails.lastOrNull()?.url, playlistId = id)
+    }
+}
+
+/** The playlist page a card opens; null for an artist's channel, which has no playlist. */
+private fun TvLibraryCardItem.toPlaylistRef(): TvPlaylistRef? =
+    when {
+        playlistId != null -> TvPlaylistRef(title, artwork, playlistId)
+        browseId != null && browseId.startsWith("MPSPP") ->
+            TvPlaylistRef(title, artwork, podcastPlaylistId(browseId))
+        else -> null
+    }
 
 private enum class TvSection {
     Home,
@@ -203,7 +379,7 @@ fun TvApp(viewModel: SharedViewModel) {
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
-    var playlistContent by remember { mutableStateOf<Content?>(null) }
+    var openPlaylist by remember { mutableStateOf<TvPlaylistRef?>(null) }
 
     val nowPlaying by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
@@ -217,6 +393,8 @@ fun TvApp(viewModel: SharedViewModel) {
     // The account last used, blank for a guest: the same value the phone app's Home header reads,
     // so the two cannot disagree about who is listening.
     val dataStoreManager: DataStoreManager = koinInject()
+    // The pages the signed-out library lists are read through this one, the way Home's shelves are.
+    val homeRepository: HomeRepository = koinInject()
     val accountName by dataStoreManager
         .getString(WELCOME_ACCOUNT_NAME_KEY)
         .collectAsStateWithLifecycle(initialValue = "")
@@ -225,6 +403,13 @@ fun TvApp(viewModel: SharedViewModel) {
     val accountThumbnailUrl by dataStoreManager
         .getString(WELCOME_ACCOUNT_THUMB_KEY)
         .collectAsStateWithLifecycle(initialValue = "")
+
+    // The theme the TV is drawn in. Read at launch so the pages come back in the colours they were
+    // left in, and put in place again whenever Settings picks another one.
+    val themeId by dataStoreManager
+        .getString(TV_THEME_KEY)
+        .collectAsStateWithLifecycle(initialValue = TV_THEME_DEFAULT)
+    LaunchedEffect(themeId) { applyTvTheme(themeId) }
 
     // The two switches of the TV's own settings. Read as DataStore values with a default of "true",
     // so a fresh install opens with both on and nothing has to be written to make them so.
@@ -317,14 +502,6 @@ fun TvApp(viewModel: SharedViewModel) {
         showNowPlaying = true
     }
 
-    val openContent: (Content) -> Unit = { content ->
-        if (content.videoId != null) {
-            playTrack(content.toTrack())
-        } else {
-            playlistContent = content
-        }
-    }
-
     val playPlaylist: (List<Track>, Int, String, String?, String?) -> Unit =
         { tracks, index, title, playlistId, continuation ->
             if (tracks.isNotEmpty() && index in tracks.indices) {
@@ -346,6 +523,57 @@ fun TvApp(viewModel: SharedViewModel) {
             }
         }
 
+    // An artist's card and a podcast show's card carry no playlist button, so their own page is
+    // what holds their songs or episodes: read it, and start what it carries.
+    val playBrowse: (String) -> Unit = { browseId ->
+        scope.launch {
+            homeRepository.getBrowsePage(browseId, null, "Song").collect { result ->
+                val tracks =
+                    if (result is Resource.Success) {
+                        result.data?.contents.orEmpty()
+                            .filter { it.videoId != null }
+                            .map { it.toTrack() }
+                    } else {
+                        emptyList()
+                    }
+                if (tracks.isNotEmpty()) {
+                    playPlaylist(tracks, 0, tracks.first().title, null, null)
+                }
+            }
+        }
+    }
+
+    val openContent: (Content) -> Unit = { content ->
+        if (content.videoId != null) {
+            // A song row plays the track itself.
+            playTrack(content.toTrack())
+        } else {
+            // A Home row is a playlist or an album, whose own playlist page is what its play button
+            // points at; an artist's channel, whose songs are played; or a podcast show, whose page
+            // lists its episodes.
+            val card = content.toLibraryCard()
+            if (card != null) {
+                val browseId = card.browseId
+                if (card.isArtist() && browseId != null) {
+                    playBrowse(browseId)
+                } else {
+                    card.toPlaylistRef()?.let { openPlaylist = it }
+                }
+            }
+        }
+    }
+
+    // A signed-out library card: a playlist's page, or the songs or episodes of an artist's or a
+    // podcast show's page, started from there.
+    val openCard: (TvLibraryCardItem) -> Unit = { card ->
+        val browseId = card.browseId
+        if (card.isArtist() && browseId != null) {
+            playBrowse(browseId)
+        } else {
+            card.toPlaylistRef()?.let { openPlaylist = it }
+        }
+    }
+
     val send: (PlayerEvent) -> Unit = { event ->
         scope.launch { handler.onPlayerEvent(event) }
     }
@@ -355,10 +583,10 @@ fun TvApp(viewModel: SharedViewModel) {
         showLyrics = false
         showNowPlaying = false
     }
-    BackHandler(enabled = !showNowPlaying && playlistContent != null) {
-        playlistContent = null
+    BackHandler(enabled = !showNowPlaying && openPlaylist != null) {
+        openPlaylist = null
     }
-    BackHandler(enabled = !showNowPlaying && playlistContent == null && section != TvSection.Home) {
+    BackHandler(enabled = !showNowPlaying && openPlaylist == null && section != TvSection.Home) {
         section = TvSection.Home
     }
 
@@ -403,7 +631,12 @@ fun TvApp(viewModel: SharedViewModel) {
                     TvLibraryScreen(
                         viewModel = homeViewModel,
                         signedIn = accountName.orEmpty().isNotBlank(),
+                        // The TV's own country, by its code and by its name: the chips list what
+                        // YouTube features there, and the page names the country it answered for.
+                        countryCode = country.orEmpty(),
+                        countryName = tvCountryName(country.orEmpty()),
                         onOpenContent = openContent,
+                        onOpenCard = openCard,
                         onLogIn = {
                             accountPageFirstRun = false
                             showAccountPage = true
@@ -419,7 +652,21 @@ fun TvApp(viewModel: SharedViewModel) {
                         country = country.orEmpty(),
                         glassBackdrop = glassBackdrop == TRUE,
                         nowPlayingPill = nowPlayingPill == TRUE,
-                        onSetCountry = { settingsViewModel.changeLocation(it) },
+                        themeId = themeId.orEmpty(),
+                        // Painted at once as well as stored, so the pages behind the picker are
+                        // already in the new colours the moment it closes.
+                        onSetTheme = { id ->
+                            applyTvTheme(id)
+                            scope.launch { dataStoreManager.putString(TV_THEME_KEY, id) }
+                        },
+                        // The country is written through the app's own setting, and the feed is
+                        // asked for again at once: YouTube picks its charts and new releases by
+                        // the country of the REQUEST, so a setting that only took effect on the
+                        // next launch read as a country that changed nothing.
+                        onSetCountry = { code ->
+                            settingsViewModel.changeLocation(code)
+                            homeViewModel.getHomeItemList()
+                        },
                         onToggleGlassBackdrop = { on ->
                             scope.launch {
                                 dataStoreManager.putString(
@@ -444,16 +691,18 @@ fun TvApp(viewModel: SharedViewModel) {
                     )
             }
 
-            playlistContent?.let { content ->
+            openPlaylist?.let { page ->
                 TvPlaylistScreen(
-                    content = content,
-                    onBack = { playlistContent = null },
+                    page = page,
+                    onBack = { openPlaylist = null },
                     onPlayTracks = { tracks, index, continuation ->
                         playPlaylist(
                             tracks,
                             index,
-                            content.title,
-                            content.playEndpoint?.playlistId,
+                            page.title,
+                            // "VL" is the browse form of a playlist id; the queue takes the id
+                            // itself, so a chart card's "VLPL…" is sent as "PL…".
+                            page.playlistId.removePrefix("VL"),
                             continuation,
                         )
                     },
@@ -470,7 +719,7 @@ fun TvApp(viewModel: SharedViewModel) {
                     hasNowPlaying = nowPlaying?.isNotEmpty() == true,
                     isPlaying = controls.isPlaying,
                     onSelect = {
-                        playlistContent = null
+                        openPlaylist = null
                         section = it
                     },
                     accountName = accountName.orEmpty(),
@@ -513,7 +762,17 @@ fun TvApp(viewModel: SharedViewModel) {
                         showLyrics = !showLyrics
                         if (showLyrics) showQueue = false
                     },
-                    onToggleLike = { viewModel.onUIEvent(UIEvent.ToggleLike) },
+                    // The heart adds the song to Liked music — YouTube's own liked-songs playlist —
+                    // and a second press takes it back out. UIEvent.ToggleLike alone was the
+                    // thumbs-up RATING on YouTube Music, which is not a playlist, so the heart
+                    // changed nothing the user could find in their library.
+                    onToggleLike = {
+                        if (controls.isLiked) {
+                            viewModel.onUIEvent(UIEvent.ToggleLike)
+                        } else {
+                            viewModel.addToYouTubeLiked()
+                        }
+                    },
                     onShuffle = { viewModel.onUIEvent(UIEvent.Shuffle) },
                     onRepeat = { viewModel.onUIEvent(UIEvent.Repeat) },
                     onSeek = { position ->
@@ -638,7 +897,8 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
  *
  * Not the phone's settings screen. That one is built from a phone's small rows and phone-sized
  * type, and its sections describe a phone — a camera to pair with, a launcher icon, Discord. Every
- * row here is a switch this shell itself reads, so each one does something the moment it is pressed.
+ * row here is read by this shell itself — a switch, a page, a dialog — so none of them leads to a
+ * phone screen.
  */
 @Composable
 private fun TvSettingsScreen(
@@ -646,6 +906,8 @@ private fun TvSettingsScreen(
     country: String,
     glassBackdrop: Boolean,
     nowPlayingPill: Boolean,
+    themeId: String,
+    onSetTheme: (String) -> Unit,
     onSetCountry: (String) -> Unit,
     onToggleGlassBackdrop: (Boolean) -> Unit,
     onToggleNowPlayingPill: (Boolean) -> Unit,
@@ -653,11 +915,28 @@ private fun TvSettingsScreen(
     onLogOut: () -> Unit,
 ) {
     var showCountries by remember { mutableStateOf(false) }
+    var showThemes by remember { mutableStateOf(false) }
+    // The country just picked, and the dialog that offers to restart for it. NOTHING is written
+    // until Restart is chosen: Cancel has to leave the country that was there before the pick, so
+    // there is nothing to undo — the pick simply never happened.
+    var pendingCountry by remember { mutableStateOf<String?>(null) }
+    var showRestart by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         // After Home has asked for its own focus, so this page opens with the D-pad on its first row.
         delay(220)
         runCatching { firstFocus.requestFocus() }
+    }
+    // A picker closed and took the focus it held with it: the page behind asks for it back, or the
+    // D-pad has nowhere to go — the rows still draw and the page still scrolls, but no press
+    // reaches any of them.
+    LaunchedEffect(showCountries, showThemes) {
+        if (!showCountries && !showThemes) {
+            delay(120)
+            runCatching { firstFocus.requestFocus() }
+        }
     }
     val signedIn = accountName.isNotBlank()
 
@@ -708,6 +987,16 @@ private fun TvSettingsScreen(
                 onCheckedChange = onToggleNowPlayingPill,
             )
         }
+        item {
+            TvSettingRow(
+                // The row names the theme the pages are drawn in; the page behind it shows each
+                // one's colours, so a pick is made by what it looks like, not by its name alone.
+                title = "Theme",
+                subtitle = tvTheme(themeId).name,
+                icon = SimpIcons.Tune,
+                onClick = { showThemes = true },
+            )
+        }
         item { TvSettingsGroupTitle("YouTube") }
         item {
             TvSettingRow(
@@ -731,11 +1020,196 @@ private fun TvSettingsScreen(
         TvCountryPicker(
             selected = country,
             onSelect = {
-                onSetCountry(it)
+                pendingCountry = it
                 showCountries = false
+                showRestart = true
             },
             onDismiss = { showCountries = false },
         )
+    }
+
+    if (showThemes) {
+        TvThemePicker(
+            selected = themeId,
+            onSelect = {
+                // Applied and stored together: the shell behind the picker is already repainted,
+                // and the next launch comes back in the same colours.
+                onSetTheme(it)
+                showThemes = false
+            },
+            onDismiss = { showThemes = false },
+        )
+    }
+
+    if (showRestart) {
+        TvRestartDialog(
+            countryName = tvCountryName(pendingCountry.orEmpty()),
+            currentName = if (country.isBlank()) "the detected country" else tvCountryName(country),
+            onRestart = {
+                val code = pendingCountry
+                pendingCountry = null
+                showRestart = false
+                if (code != null) {
+                    onSetCountry(code)
+                    // The setting is written on a coroutine of its own, so the restart waits for
+                    // it: a recreation that beat the write would come back on the OLD country.
+                    scope.launch {
+                        delay(400)
+                        context.findActivity()?.recreate()
+                    }
+                }
+            },
+            onCancel = {
+                // Cancel keeps the previous country: the pick is dropped, and since nothing was
+                // written yet there is nothing to undo. Only Restart ever applies it.
+                pendingCountry = null
+                showRestart = false
+            },
+        )
+    }
+}
+
+/**
+ * "Restart to apply": YouTube picks the country of a REQUEST, and those are made when the app
+ * starts — so a country chosen mid-session is not asked for until the app is restarted. This says
+ * exactly that, and names both countries so the choice is explicit.
+ *
+ * Restart stores [countryName] and restarts; Cancel keeps [currentName] and applies nothing — the
+ * pick was never written, so cancelling needs no undo.
+ */
+@Composable
+private fun TvRestartDialog(
+    countryName: String,
+    currentName: String,
+    onRestart: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = {
+            Text("Restart to apply", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Text(
+                "Charts, new releases and search results are chosen by the country of the app's " +
+                    "requests, and those are made when it starts.\n\nRestart to load $countryName. " +
+                    "Cancel keeps $currentName.",
+                color = SpotifySubtext,
+                fontSize = 16.sp,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onRestart) {
+                Text("Restart", color = SpotifyGreen, fontSize = 16.sp)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) {
+                Text("Cancel", color = SpotifySubtext, fontSize = 16.sp)
+            }
+        },
+        shape = RoundedCornerShape(20.dp),
+        containerColor = SpotifySurface,
+        textContentColor = Color.White,
+        titleContentColor = Color.White,
+    )
+}
+
+/**
+ * The TV's themes, as a page of their own: each row IS its palette — the accent, the surface and the
+ * page behind it — so the pick is made by what the shell will look like, not by a name alone.
+ */
+@Composable
+private fun TvThemePicker(
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { firstFocus.requestFocus() }
+    }
+    BackHandler(enabled = true) { onDismiss() }
+    LazyColumn(
+        Modifier.fillMaxSize().background(SpotifyBlack),
+        contentPadding = PaddingValues(start = 56.dp, end = 56.dp, top = 120.dp, bottom = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Text("Theme", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        }
+        item {
+            Text(
+                "The colours of every page. A theme picked here is applied at once, and kept for " +
+                    "the next time the TV starts.",
+                color = SpotifySubtext,
+                fontSize = 16.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        items(TvThemes) { theme ->
+            TvThemeRow(
+                theme = theme,
+                selected = theme.id == selected,
+                modifier =
+                    if (theme.id == TvThemes.first().id) Modifier.focusRequester(firstFocus) else Modifier,
+                onClick = { onSelect(theme.id) },
+            )
+        }
+    }
+}
+
+/** One theme of [TvThemePicker]: three swatches of its palette, its name, and the tick. */
+@Composable
+private fun TvThemeRow(
+    theme: TvTheme,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(76.dp)
+            .clip(shape)
+            .background(if (focused) SpotifySurfaceHover else SpotifySurface)
+            .border(
+                if (focused) 2.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent,
+                shape,
+            ).onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(22.dp),
+    ) {
+        // Each swatch is the theme's own colour, never the one being drawn with — a palette picked
+        // from a row painted in the current colours would show the current one over and over.
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(26.dp).clip(CircleShape).background(theme.accent))
+            Box(Modifier.size(26.dp).clip(CircleShape).background(theme.surface))
+            Box(Modifier.size(26.dp).clip(CircleShape).background(theme.background))
+        }
+        Text(
+            theme.name,
+            color = Color.White,
+            fontSize = 21.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                SimpIcons.CheckCircle,
+                contentDescription = null,
+                tint = theme.accent,
+                modifier = Modifier.size(26.dp),
+            )
+        }
     }
 }
 
@@ -1793,12 +2267,50 @@ private fun TvSquareCard(
 private fun TvLibraryScreen(
     viewModel: HomeViewModel,
     signedIn: Boolean,
+    countryCode: String,
+    countryName: String,
     onOpenContent: (Content) -> Unit,
+    onOpenCard: (TvLibraryCardItem) -> Unit,
     onLogIn: () -> Unit,
 ) {
     val homeItems by viewModel.homeItemList.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
+    val chart by viewModel.chart.collectAsStateWithLifecycle()
+    val chartLoading by viewModel.loadingChart.collectAsStateWithLifecycle()
+    val homeRepository: HomeRepository = koinInject()
     var selectedFilter by rememberSaveable { mutableStateOf("Playlists") }
+
+    // Signed out there is no library of the account's own, so each chip lists what YouTube
+    // features for the country instead — and it is asked for by the TV's OWN country: the one the
+    // settings write, not the one the app happened to start with.
+    LaunchedEffect(countryCode, signedIn) {
+        if (!signedIn) {
+            viewModel.exploreChart(countryCode.ifBlank { "ZZ" })
+        }
+    }
+
+    // The podcasts page is a browse of its own, and the only page that lists the shows popular in
+    // the country: YouTube's chart carries a podcast shelf in the US alone.
+    var podcastCards by remember { mutableStateOf<List<TvLibraryCardItem>>(emptyList()) }
+    var podcastsLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(countryCode, signedIn) {
+        if (signedIn) return@LaunchedEffect
+        podcastsLoading = true
+        podcastCards = emptyList()
+        homeRepository.getBrowsePage(TV_PODCASTS_PAGE, null, "Song").collect { result ->
+            podcastCards =
+                if (result is Resource.Success) {
+                    // Shows, not the episodes the same page ranks: an episode is a track, and the
+                    // cards here open a page of the show's own.
+                    result.data?.contents.orEmpty()
+                        .filter { it.videoId == null }
+                        .mapNotNull { it.toLibraryCard() }
+                } else {
+                    emptyList()
+                }
+            podcastsLoading = false
+        }
+    }
     // The chip picks a SHELF, not one long list of everything: YouTube's own library response
     // already groups its contents under a title each (Playlists, Albums, Artists, Podcasts), and the
     // chips were drawn but never read — pressing one changed nothing at all.
@@ -1825,6 +2337,72 @@ private fun TvLibraryScreen(
             (if (fromShelf.isNotEmpty()) fromShelf else all).take(30)
         }
 
+    // The country's chart cards. Its album shelf is left out: an album's own page is not the
+    // playlist page these cards open, and the albums chip lists the country's releases instead.
+    val chartCards =
+        remember(chart) {
+            chart
+                ?.listChartItem
+                .orEmpty()
+                .flatMap { it.playlists }
+                .filterNot { it.id.startsWith("MPRE") }
+                .map { TvLibraryCardItem(it.title, it.thumbnails.lastOrNull()?.url, playlistId = it.id) }
+        }
+    // The country's top artists, ranked: YouTube's own "Top artists" chart for it.
+    val artistCards =
+        remember(chart) {
+            chart
+                ?.artists
+                ?.itemArtists
+                .orEmpty()
+                .map { TvLibraryCardItem(it.title, it.thumbnails.lastOrNull()?.url, browseId = it.browseId) }
+        }
+    // The albums YouTube released in the country, as Home lists them: YouTube Music has a top-albums
+    // chart in no country this app is asked for, so its album rows are what the chip can list. Each
+    // one's play button points at the album's own "OLAK…" playlist, which is the page it opens —
+    // an album's "MPRE…" page itself is not a playlist page, and reading it here found no tracks.
+    val albumCards =
+        remember(homeItems) {
+            homeItems
+                .flatMap { it.contents.orEmpty() }
+                .filterNotNull()
+                .filter { it.playEndpoint?.playlistId?.startsWith("OLAK") == true }
+                .mapNotNull { it.toLibraryCard() }
+                .distinctBy { it.title }
+                .take(30)
+        }
+    // The shows YouTube's own chart ranks for the country: its podcast shelf, which only the US
+    // chart carries — the podcasts page above is the way in for every other country.
+    val chartPodcastCards =
+        remember(chart) {
+            chart
+                ?.podcasts
+                ?.shows
+                .orEmpty()
+                .map { TvLibraryCardItem(it.title, it.thumbnails.lastOrNull()?.url, browseId = it.browseId) }
+        }
+    val country = countryName.ifBlank { "your country" }
+    val cards =
+        when (selectedFilter) {
+            "Albums" -> albumCards
+            "Artists" -> artistCards
+            "Podcasts" -> podcastCards.ifEmpty { chartPodcastCards }
+            else -> chartCards
+        }
+    val heading =
+        when (selectedFilter) {
+            "Albums" -> "New albums in $country"
+            "Artists" -> "Top artists in $country"
+            "Podcasts" -> "Top podcasts in $country"
+            else -> "Popular playlists in $country"
+        }
+    val cardsLoading =
+        when (selectedFilter) {
+            "Podcasts" -> podcastsLoading || chartLoading
+            "Albums" -> loading || chartLoading
+            else -> chartLoading
+        }
+
     Column(Modifier.fillMaxSize().padding(top = 96.dp, start = 40.dp, end = 40.dp)) {
         Text("Your Library", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White)
         // Signed out there is no library to open at all, so the page says so instead of showing an
@@ -1846,7 +2424,12 @@ private fun TvLibraryScreen(
                 }
             }
             Text(
-                "Popular in your country",
+                // Named, not "your country": the country is a setting of this app, and the page
+                // says which one it answered for — otherwise a wrong pick reads as YouTube
+                // ignoring it. The line also names what the chip lists, since the charts carry
+                // playlists and artists, the album list carries releases, and the podcasts page
+                // carries shows.
+                heading,
                 color = Color.White,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
@@ -1866,13 +2449,21 @@ private fun TvLibraryScreen(
             }
         }
         when {
-            loading && contents.isEmpty() ->
+            signedIn && loading && contents.isEmpty() ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = SpotifyGreen)
                 }
 
-            contents.isEmpty() ->
+            !signedIn && cardsLoading && cards.isEmpty() ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SpotifyGreen)
+                }
+
+            signedIn && contents.isEmpty() ->
                 Text("Nothing in your library yet", fontSize = 20.sp, color = SpotifySubtext)
+
+            !signedIn && cards.isEmpty() ->
+                Text("Nothing from YouTube for $country yet", fontSize = 20.sp, color = SpotifySubtext)
 
             else ->
                 LazyVerticalGrid(
@@ -1882,12 +2473,22 @@ private fun TvLibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                     contentPadding = PaddingValues(bottom = 32.dp),
                 ) {
-                    gridItems(contents) { content ->
-                        TvLibraryCard(
-                            title = content.title,
-                            artwork = content.thumbnails.lastOrNull()?.url,
-                            onClick = { onOpenContent(content) },
-                        )
+                    if (signedIn) {
+                        gridItems(contents) { content ->
+                            TvLibraryCard(
+                                title = content.title,
+                                artwork = content.thumbnails.lastOrNull()?.url,
+                                onClick = { onOpenContent(content) },
+                            )
+                        }
+                    } else {
+                        gridItems(cards) { card ->
+                            TvLibraryCard(
+                                title = card.title,
+                                artwork = card.artwork,
+                                onClick = { onOpenCard(card) },
+                            )
+                        }
                     }
                 }
         }
@@ -2083,18 +2684,18 @@ private fun TvTrackRow(
 
 @Composable
 private fun TvPlaylistScreen(
-    content: Content,
+    page: TvPlaylistRef,
     onBack: () -> Unit,
     onPlayTracks: (List<Track>, Int, String?) -> Unit,
 ) {
     val songRepository: SongRepository = koinInject()
-    var tracks by remember(content) { mutableStateOf<List<Track>>(emptyList()) }
-    var continuation by remember(content) { mutableStateOf<String?>(null) }
-    var loading by remember(content) { mutableStateOf(true) }
+    var tracks by remember(page) { mutableStateOf<List<Track>>(emptyList()) }
+    var continuation by remember(page) { mutableStateOf<String?>(null) }
+    var loading by remember(page) { mutableStateOf(true) }
     // Which of the two buttons started the queue: the one that did is the green one, and the other
     // goes back to a plain outline. Both green made them read as two equal choices, when only one
     // describes what is actually playing.
-    var startedShuffled by remember(content) { mutableStateOf(false) }
+    var startedShuffled by remember(page) { mutableStateOf(false) }
     val playAllFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -2102,12 +2703,11 @@ private fun TvPlaylistScreen(
         runCatching { playAllFocus.requestFocus() }
     }
 
-    LaunchedEffect(content) {
-        val endpoint = content.playEndpoint
-        if (endpoint == null) {
-            loading = false
-            return@LaunchedEffect
-        }
+    LaunchedEffect(page) {
+        loading = true
+        // The queue is built from the playlist itself, so a chart card's "VLPL…" browse id is
+        // sent as the "PL…" id YouTube's queue takes.
+        val endpoint = YouTubeWatchEndpoint(playlistId = page.playlistId.removePrefix("VL"))
         songRepository.getRadioFromEndpoint(endpoint).collect { result ->
             when (result) {
                 is Resource.Success -> {
@@ -2145,14 +2745,14 @@ private fun TvPlaylistScreen(
             verticalAlignment = Alignment.Bottom,
         ) {
             AsyncImage(
-                model = content.thumbnails.lastOrNull()?.url,
+                model = page.artwork,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(180.dp).clip(RoundedCornerShape(4.dp)),
             )
             Column(Modifier.padding(bottom = 8.dp)) {
                 Text(
-                    content.title,
+                    page.title,
                     color = Color.White,
                     fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
@@ -2403,7 +3003,9 @@ private fun TvNowPlayingScreen(
                     Modifier
                         .height(58.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF1A1A1A))
+                        // The transport's own tray, drawn in the theme's surface rather than a fixed grey:
+                        // a grey disc left on a navy or amber page is a piece of another theme.
+                        .background(SpotifySurface)
                         .focusGroup()
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
