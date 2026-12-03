@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -108,6 +109,7 @@ import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
 import com.maxrave.simpmusic.ui.icon.Home
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
+import com.maxrave.simpmusic.ui.icon.Logout
 import com.maxrave.simpmusic.ui.icon.Lyrics
 import com.maxrave.simpmusic.ui.icon.Pause
 import com.maxrave.simpmusic.ui.icon.Person
@@ -120,7 +122,7 @@ import com.maxrave.simpmusic.ui.icon.Shuffle
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.icon.SkipNext
 import com.maxrave.simpmusic.ui.icon.SkipPrevious
-import com.maxrave.simpmusic.ui.screen.home.SettingScreenTVHost
+import com.maxrave.simpmusic.expect.openUrl
 import com.maxrave.simpmusic.viewModel.HomeViewModel
 import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
 import com.maxrave.simpmusic.viewModel.SearchViewModel
@@ -128,6 +130,7 @@ import com.maxrave.simpmusic.viewModel.SettingsViewModel
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import com.maxrave.simpmusic.viewModel.UIEvent
 import com.maxrave.simpmusic.ui.screen.login.WELCOME_ACCOUNT_NAME_KEY
+import com.maxrave.simpmusic.ui.screen.login.WELCOME_ACCOUNT_THUMB_KEY
 import com.maxrave.simpmusic.ui.screen.login.WELCOME_SEEN_KEY
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -152,6 +155,11 @@ private const val SPLASH_MIN_MS = 700L
 private const val SPLASH_MAX_MS = 6_000L
 private const val SPLASH_POLL_MS = 120L
 private const val SPLASH_FADE_MS = 420
+
+// What the TV itself shows, under keys of its own: the phone's settings screen is not the TV's, and
+// every row here is one of these — a switch the TV reads, not a list of the phone's options.
+private const val TV_GLASS_BACKDROP_KEY = "tv_glass_backdrop"
+private const val TV_NOW_PLAYING_PILL_KEY = "tv_now_playing_pill"
 
 /**
  * The first WebView under [view], or null. The sign-in page is an Android View living inside the
@@ -202,6 +210,20 @@ fun TvApp(viewModel: SharedViewModel) {
     val accountName by dataStoreManager
         .getString(WELCOME_ACCOUNT_NAME_KEY)
         .collectAsStateWithLifecycle(initialValue = "")
+    // The account's avatar, which the round profile on the account page is drawn with. The same key
+        // Settings writes, so the picture is the account's own and not a placeholder.
+    val accountThumbnailUrl by dataStoreManager
+        .getString(WELCOME_ACCOUNT_THUMB_KEY)
+        .collectAsStateWithLifecycle(initialValue = "")
+
+    // The two switches of the TV's own settings. Read as DataStore values with a default of "true",
+    // so a fresh install opens with both on and nothing has to be written to make them so.
+    val glassBackdrop by dataStoreManager
+        .getString(TV_GLASS_BACKDROP_KEY)
+        .collectAsStateWithLifecycle(initialValue = TRUE)
+    val nowPlayingPill by dataStoreManager
+        .getString(TV_NOW_PLAYING_PILL_KEY)
+        .collectAsStateWithLifecycle(initialValue = TRUE)
 
     // "Who's listening?" on a first launch, and the account page the profile pill opens later.
     var showAccountPage by rememberSaveable { mutableStateOf(false) }
@@ -375,12 +397,35 @@ fun TvApp(viewModel: SharedViewModel) {
                     )
 
                 TvSection.Settings ->
-                    // The app's own settings screen, hosted whole — every setting the phone app has,
-                    // rather than a second, smaller copy of them written here. This shell has no
-                    // navigation graph, so the host builds one for it (SettingScreenTVHost).
-                    Box(Modifier.fillMaxSize().padding(top = 86.dp)) {
-                        SettingScreenTVHost()
-                    }
+                    // The TV's own settings, not the phone's screen: the same rows as a phone's
+                    // settings are what read as cramped and unreachable on a TV — this one is a
+                    // list of big focusable rows, and every one of them is a switch the TV reads.
+                    TvSettingsScreen(
+                        accountName = accountName.orEmpty(),
+                        glassBackdrop = glassBackdrop == TRUE,
+                        nowPlayingPill = nowPlayingPill == TRUE,
+                        onToggleGlassBackdrop = { on ->
+                            scope.launch {
+                                dataStoreManager.putString(
+                                    TV_GLASS_BACKDROP_KEY,
+                                    if (on) TRUE else DataStoreManager.FALSE,
+                                )
+                            }
+                        },
+                        onToggleNowPlayingPill = { on ->
+                            scope.launch {
+                                dataStoreManager.putString(
+                                    TV_NOW_PLAYING_PILL_KEY,
+                                    if (on) TRUE else DataStoreManager.FALSE,
+                                )
+                            }
+                        },
+                        onOpenAccount = {
+                            accountPageFirstRun = false
+                            showAccountPage = true
+                        },
+                        onLogOut = { viewModel.logOutAllYouTube() },
+                    )
             }
 
             playlistContent?.let { content ->
@@ -413,6 +458,7 @@ fun TvApp(viewModel: SharedViewModel) {
                         section = it
                     },
                     accountName = accountName.orEmpty(),
+                    showNowPlayingPill = nowPlayingPill == TRUE,
                     onOpenAccount = {
                         accountPageFirstRun = false
                         showAccountPage = true
@@ -467,6 +513,7 @@ fun TvApp(viewModel: SharedViewModel) {
                     onPlayPause = { send(PlayerEvent.PlayPause) },
                     onNext = { send(PlayerEvent.Next) },
                     onQueueItem = { index -> handler.playMediaItemInMediaSource(index) },
+                    glassBackdrop = glassBackdrop == TRUE,
                     blackout = blackout,
                     onToggleBlackout = { blackout = !blackout },
                 )
@@ -478,6 +525,7 @@ fun TvApp(viewModel: SharedViewModel) {
             if (showAccountPage) {
                 TvAccountPage(
                     accountName = accountName.orEmpty(),
+                    accountThumbnailUrl = accountThumbnailUrl.orEmpty(),
                     firstRun = accountPageFirstRun,
                     onContinue = { answerAccount(false) },
                     onLogIn = { answerAccount(true) },
@@ -567,6 +615,217 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * The TV's own settings: big rows a remote can reach, in the order a TV asks for them — the
+ * account first, then how the player looks, then what this build is.
+ *
+ * Not the phone's settings screen. That one is built from a phone's small rows and phone-sized
+ * type, and its sections describe a phone — a camera to pair with, a launcher icon, Discord. Every
+ * row here is a switch this shell itself reads, so each one does something the moment it is pressed.
+ */
+@Composable
+private fun TvSettingsScreen(
+    accountName: String,
+    glassBackdrop: Boolean,
+    nowPlayingPill: Boolean,
+    onToggleGlassBackdrop: (Boolean) -> Unit,
+    onToggleNowPlayingPill: (Boolean) -> Unit,
+    onOpenAccount: () -> Unit,
+    onLogOut: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        // After Home has asked for its own focus, so this page opens with the D-pad on its first row.
+        delay(220)
+        runCatching { firstFocus.requestFocus() }
+    }
+    val signedIn = accountName.isNotBlank()
+
+    LazyColumn(
+        Modifier.fillMaxSize().background(SpotifyBlack),
+        contentPadding = PaddingValues(start = 56.dp, end = 56.dp, top = 120.dp, bottom = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Text("Settings", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        }
+        item { TvSettingsGroupTitle("Account") }
+        item {
+            TvSettingRow(
+                title = if (signedIn) accountName else "Guest",
+                subtitle = if (signedIn) "Signed in on this TV" else "No account — listening as a guest",
+                icon = SimpIcons.Person,
+                modifier = Modifier.focusRequester(firstFocus),
+                onClick = onOpenAccount,
+            )
+        }
+        if (signedIn) {
+            item {
+                TvSettingRow(
+                    title = "Log out",
+                    subtitle = "Sign out of YouTube on this TV",
+                    icon = SimpIcons.Logout,
+                    onClick = onLogOut,
+                )
+            }
+        }
+        item { TvSettingsGroupTitle("Appearance") }
+        item {
+            TvToggleRow(
+                title = "Blurred artwork backdrop",
+                subtitle = "The sleeve, full screen and blurred, behind the player",
+                icon = SimpIcons.DarkMode,
+                checked = glassBackdrop,
+                onCheckedChange = onToggleGlassBackdrop,
+            )
+        }
+        item {
+            TvToggleRow(
+                title = "Now playing pill",
+                subtitle = "What is playing, on the left of the top bar",
+                icon = SimpIcons.QueueMusic,
+                checked = nowPlayingPill,
+                onCheckedChange = onToggleNowPlayingPill,
+            )
+        }
+        item {
+            TvSettingRow(
+                title = "Version",
+                subtitle = BuildConfig.VERSION_NAME,
+                icon = SimpIcons.Info,
+                onClick = { openUrl("https://simpmusic.org") },
+            )
+        }
+    }
+}
+
+/** One row of [TvSettingsScreen]: two lines, a focus ring, and the D-pad's OK to press it. */
+@Composable
+private fun TvSettingRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(76.dp)
+            .clip(shape)
+            .background(if (focused) SpotifySurfaceHover else SpotifySurface)
+            .border(
+                if (focused) 2.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent,
+                shape,
+            ).onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(22.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (focused) SpotifyGreen else SpotifySubtext,
+            modifier = Modifier.size(26.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                subtitle,
+                color = SpotifySubtext,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * A row of [TvSettingsScreen] that is a switch: OK turns it over, and the state is written on the
+ * right as well as into the icon — on a remote there is no switch widget to read the state from.
+ */
+@Composable
+private fun TvToggleRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(76.dp)
+            .clip(shape)
+            .background(if (focused) SpotifySurfaceHover else SpotifySurface)
+            .border(
+                if (focused) 2.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent,
+                shape,
+            ).onFocusChanged { focused = it.isFocused }
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(22.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (checked || focused) SpotifyGreen else SpotifySubtext,
+            modifier = Modifier.size(26.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                subtitle,
+                color = SpotifySubtext,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            if (checked) "On" else "Off",
+            color = if (checked) SpotifyGreen else SpotifySubtext,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun TvSettingsGroupTitle(text: String) {
+    Text(
+        text,
+        color = SpotifySubtext,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 6.dp, top = 16.dp, bottom = 2.dp),
+    )
+}
+
 @Composable
 private fun TvTopBar(
     section: TvSection,
@@ -576,6 +835,7 @@ private fun TvTopBar(
     nowArtwork: Any?,
     hasNowPlaying: Boolean,
     isPlaying: Boolean,
+    showNowPlayingPill: Boolean,
     accountName: String,
     onSelect: (TvSection) -> Unit,
     onOpenAccount: () -> Unit,
@@ -584,11 +844,11 @@ private fun TvTopBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(78.dp)
+            .height(92.dp)
             .background(SpotifyBlack)
-            .padding(horizontal = 40.dp),
+            .padding(horizontal = 56.dp),
     ) {
-        if (hasNowPlaying) {
+        if (hasNowPlaying && showNowPlayingPill) {
             TvNowPlayingPill(
                 title = nowTitle,
                 artist = nowArtist,
@@ -601,9 +861,12 @@ private fun TvTopBar(
         // NOT a focusGroup: a group swallows the arrows at its edge, so Down from the top bar
         // stayed inside the bar and the content below could never be reached again once the user
         // scrolled up to it. The items still move between each other by plain 2D navigation.
+        //
+        // Spaced out: three items 20dp apart read as one cramped line under the pill on the left
+        // and the profile on the right. The gaps are each as wide as the items are tall.
         Row(
             Modifier.align(Alignment.Center),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(30.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TvTopNavItem(
@@ -758,6 +1021,7 @@ private fun TvProfilePill(
 @Composable
 private fun TvAccountPage(
     accountName: String,
+    accountThumbnailUrl: String,
     firstRun: Boolean,
     onContinue: () -> Unit,
     onLogIn: () -> Unit,
@@ -769,6 +1033,7 @@ private fun TvAccountPage(
         delay(400)
         runCatching { continueFocus.requestFocus() }
     }
+    val signedIn = accountName.isNotBlank()
     Box(
         Modifier.fillMaxSize().background(SpotifyBlack).padding(horizontal = 80.dp),
         contentAlignment = Alignment.Center,
@@ -790,42 +1055,123 @@ private fun TvAccountPage(
                 fontSize = 18.sp,
                 modifier = Modifier.padding(top = 10.dp),
             )
-            Spacer(Modifier.height(34.dp))
-            if (accountName.isNotBlank()) {
-                TvActionCard(
-                    title = accountName,
-                    subtitle = "Carry on as this account",
-                    modifier =
-                        Modifier
-                            .width(460.dp)
-                            .focusRequester(continueFocus),
+            Spacer(Modifier.height(44.dp))
+            // Round, like a profile: the account's own picture, the guest's generic person, and a
+            // plus for signing in — the three things a profile row on a TV is made of.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(36.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                if (signedIn) {
+                    TvAccountCircle(
+                        name = accountName,
+                        subtitle = "Carry on",
+                        thumbnailUrl = accountThumbnailUrl.takeIf { it.isNotBlank() },
+                        focusRequester = continueFocus,
+                        onClick = onContinue,
+                    )
+                }
+                TvAccountCircle(
+                    name = "Guest",
+                    subtitle = "Listen without an account",
+                    thumbnailUrl = null,
+                    focusRequester = if (signedIn) null else continueFocus,
                     onClick = onContinue,
                 )
-                Spacer(Modifier.height(14.dp))
+                TvAccountCircle(
+                    name = "Log in",
+                    subtitle = "Sign in on this TV",
+                    thumbnailUrl = null,
+                    plus = true,
+                    onClick = onLogIn,
+                )
             }
-            TvActionCard(
-                title = "Log in to YouTube",
-                subtitle = "Sign in on this TV",
-                modifier =
-                    Modifier
-                        .width(460.dp)
-                        .then(
-                            if (accountName.isBlank()) {
-                                Modifier.focusRequester(continueFocus)
-                            } else {
-                                Modifier
-                            },
-                        ),
-                onClick = onLogIn,
-            )
-            Spacer(Modifier.height(14.dp))
-            TvActionCard(
-                title = "Continue as a guest",
-                subtitle = "Listen without an account",
-                modifier = Modifier.width(460.dp),
-                onClick = onContinue,
-            )
         }
+    }
+}
+
+/**
+ * One round profile of [TvAccountPage]: the picture, a name, and a line under it.
+ *
+ * [plus] draws a "+" instead — the disc that means "another account", not a face; null
+ * [thumbnailUrl] with no [plus] is the generic profile, which is the guest.
+ *
+ * [focusRequester] is attached only when the caller wants this circle to take the focus first; a
+ * requester put on more than one node attaches to none of them.
+ */
+@Composable
+private fun TvAccountCircle(
+    name: String,
+    subtitle: String,
+    thumbnailUrl: String?,
+    onClick: () -> Unit,
+    plus: Boolean = false,
+    focusRequester: FocusRequester? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val ring = if (focused) 3.dp else 2.dp
+    val ringColor = if (focused) Color.White else Color.White.copy(alpha = 0.22f)
+    Column(
+        Modifier
+            .width(190.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (focused) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+            .onFocusChanged { focused = it.isFocused }
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .size(132.dp)
+                .clip(CircleShape)
+                .border(ring, ringColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                plus ->
+                    Icon(
+                        SimpIcons.Add,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(58.dp),
+                    )
+
+                thumbnailUrl != null ->
+                    AsyncImage(
+                        model = thumbnailUrl,
+                        contentDescription = name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    )
+
+                else ->
+                    Icon(
+                        SimpIcons.Person,
+                        contentDescription = null,
+                        tint = SpotifySubtext,
+                        modifier = Modifier.size(66.dp),
+                    )
+            }
+        }
+        Text(
+            name,
+            color = Color.White,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 14.dp, start = 6.dp, end = 6.dp),
+        )
+        Text(
+            subtitle,
+            color = SpotifySubtext,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 6.dp, end = 6.dp),
+        )
     }
 }
 
@@ -961,18 +1307,18 @@ private fun TvTopNavItem(
     val color = if (selected || focused) Color.White else SpotifySubtext
     Row(
         modifier
-            .height(42.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(48.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(if (focused) Color.White.copy(alpha = 0.10f) else Color.Transparent)
             .border(
                 if (focused) 2.dp else 0.dp,
                 if (focused) Color.White else Color.Transparent,
-                RoundedCornerShape(8.dp),
+                RoundedCornerShape(10.dp),
             ).onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides color) {
             Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { icon() }
@@ -1305,12 +1651,25 @@ private fun TvLibraryScreen(
     val homeItems by viewModel.homeItemList.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
     var selectedFilter by rememberSaveable { mutableStateOf("Playlists") }
+    // The chip picks a SHELF, not one long list of everything: YouTube's own library response
+    // already groups its contents under a title each (Playlists, Albums, Artists, Podcasts), and the
+    // chips were drawn but never read — pressing one changed nothing at all.
+    //
+    // Matched on the singular of the chip's own name, so "Artists" finds "Artists" and not a shelf
+    // called "Related artists". A shelf YouTube did not send falls back to everything, so the chip
+    // still does something rather than emptying the grid.
     val contents =
-        homeItems
-            .flatMap { it.contents.orEmpty() }
-            .mapNotNull { it }
-            .distinctBy { it.title }
-            .take(30)
+        remember(homeItems, selectedFilter) {
+            val singular = selectedFilter.dropLastWhile { it == 's' }
+            val shelf = homeItems.firstOrNull { it.title.contains(singular, ignoreCase = true) }
+            val fromShelf = shelf?.contents.orEmpty().filterNotNull()
+            val all =
+                homeItems
+                    .flatMap { it.contents.orEmpty() }
+                    .filterNotNull()
+                    .distinctBy { it.title }
+            (if (fromShelf.isNotEmpty()) fromShelf else all).take(30)
+        }
 
     Column(Modifier.fillMaxSize().padding(top = 96.dp, start = 40.dp, end = 40.dp)) {
         Text("Your Library", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -1737,6 +2096,7 @@ private fun TvNowPlayingScreen(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onQueueItem: (Int) -> Unit,
+    glassBackdrop: Boolean,
     blackout: Boolean,
     onToggleBlackout: () -> Unit,
 ) {
@@ -1758,23 +2118,26 @@ private fun TvNowPlayingScreen(
     Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
         // The sleeve itself, full bleed and blurred, under a dark veil: the page then shows the
         // artwork THROUGH it instead of sitting on a flat black panel — the "liquid glass" backdrop.
-        // Oversized 1.15× because blur samples what is inside the node: an image exactly the page's
-        // size smears its own border inward and leaves a bright rim around the dark page.
-        AsyncImage(
-            model = artwork,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = 1.15f
-                        scaleY = 1.15f
-                    }.blur(64.dp),
-        )
-        // The veil. Without it a bright sleeve turns the page into a light one, and the white title
-        // and controls on it stop reading — this keeps only a third of the artwork showing.
-        Box(Modifier.fillMaxSize().background(SpotifyBlack.copy(alpha = 0.72f)))
+        // Off in Settings › Appearance, where it is flat black exactly as the page was before.
+        if (glassBackdrop) {
+            // Oversized 1.15× because blur samples what is inside the node: an image exactly the
+            // page's size smears its own border inward and leaves a bright rim around the dark page.
+            AsyncImage(
+                model = artwork,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.15f
+                            scaleY = 1.15f
+                        }.blur(64.dp),
+            )
+            // The veil. Without it a bright sleeve turns the page into a light one, and the white
+            // title and controls on it stop reading — this keeps only a third of the art showing.
+            Box(Modifier.fillMaxSize().background(SpotifyBlack.copy(alpha = 0.72f)))
+        }
     Row(Modifier.fillMaxSize()) {
         Column(
             Modifier

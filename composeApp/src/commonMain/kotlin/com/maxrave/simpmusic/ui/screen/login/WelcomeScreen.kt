@@ -53,6 +53,9 @@ import simpmusic.composeapp.generated.resources.who_is_listening
  */
 const val WELCOME_ACCOUNT_NAME_KEY = "AccountName"
 
+/** DataStore key holding that account's avatar: the picture a profile is drawn with. */
+const val WELCOME_ACCOUNT_THUMB_KEY = "AccountThumbUrl"
+
 /**
  * DataStore key saying this page has already been answered. Written the moment a choice is made, so the
  * page greets once and never again — it is a greeting, not a screen to navigate back to.
