@@ -105,6 +105,8 @@ import com.maxrave.simpmusic.expect.ui.rememberWebViewState
 import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.icon.Add
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
+import com.maxrave.simpmusic.ui.icon.Check
+import com.maxrave.simpmusic.ui.icon.CheckCircle
 import com.maxrave.simpmusic.ui.icon.DarkMode
 import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
@@ -191,6 +193,9 @@ fun TvApp(viewModel: SharedViewModel) {
     // The settings of the app itself: the sign-out is this one's, the same call the phone's account
     // sheet makes, so signing out here leaves exactly the state signing out there does.
     val settingsViewModel: SettingsViewModel = koinViewModel()
+    // The country YouTube answers with: charts, new releases and search are chosen for it, so this is
+    // the same setting the phone's own settings screen writes.
+    val country by settingsViewModel.location.collectAsStateWithLifecycle("")
     val searchViewModel: SearchViewModel = koinInject()
     val scope = rememberCoroutineScope()
 
@@ -229,7 +234,6 @@ fun TvApp(viewModel: SharedViewModel) {
     val nowPlayingPill by dataStoreManager
         .getString(TV_NOW_PLAYING_PILL_KEY)
         .collectAsStateWithLifecycle(initialValue = TRUE)
-
     // "Who's listening?" on a first launch, and the account page the profile pill opens later.
     var showAccountPage by rememberSaveable { mutableStateOf(false) }
     var accountPageFirstRun by rememberSaveable { mutableStateOf(false) }
@@ -398,7 +402,12 @@ fun TvApp(viewModel: SharedViewModel) {
                 TvSection.Library ->
                     TvLibraryScreen(
                         viewModel = homeViewModel,
+                        signedIn = accountName.orEmpty().isNotBlank(),
                         onOpenContent = openContent,
+                        onLogIn = {
+                            accountPageFirstRun = false
+                            showAccountPage = true
+                        },
                     )
 
                 TvSection.Settings ->
@@ -407,8 +416,10 @@ fun TvApp(viewModel: SharedViewModel) {
                     // list of big focusable rows, and every one of them is a switch the TV reads.
                     TvSettingsScreen(
                         accountName = accountName.orEmpty(),
+                        country = country,
                         glassBackdrop = glassBackdrop == TRUE,
                         nowPlayingPill = nowPlayingPill == TRUE,
+                        onSetCountry = { settingsViewModel.changeLocation(it) },
                         onToggleGlassBackdrop = { on ->
                             scope.launch {
                                 dataStoreManager.putString(
@@ -463,6 +474,7 @@ fun TvApp(viewModel: SharedViewModel) {
                         section = it
                     },
                     accountName = accountName.orEmpty(),
+                    accountThumbnailUrl = accountThumbnailUrl.orEmpty(),
                     showNowPlayingPill = nowPlayingPill == TRUE,
                     onOpenAccount = {
                         accountPageFirstRun = false
@@ -631,13 +643,16 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
 @Composable
 private fun TvSettingsScreen(
     accountName: String,
+    country: String,
     glassBackdrop: Boolean,
     nowPlayingPill: Boolean,
+    onSetCountry: (String) -> Unit,
     onToggleGlassBackdrop: (Boolean) -> Unit,
     onToggleNowPlayingPill: (Boolean) -> Unit,
     onOpenAccount: () -> Unit,
     onLogOut: () -> Unit,
 ) {
+    var showCountries by remember { mutableStateOf(false) }
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         // After Home has asked for its own focus, so this page opens with the D-pad on its first row.
@@ -693,12 +708,134 @@ private fun TvSettingsScreen(
                 onCheckedChange = onToggleNowPlayingPill,
             )
         }
+        item { TvSettingsGroupTitle("YouTube") }
+        item {
+            TvSettingRow(
+                title = "Location",
+                subtitle = if (country.isBlank()) "Detected from this TV" else tvCountryName(country),
+                icon = SimpIcons.Search,
+                onClick = { showCountries = true },
+            )
+        }
         item {
             TvSettingRow(
                 title = "Version",
                 subtitle = BuildConfig.VERSION_NAME,
                 icon = SimpIcons.Info,
                 onClick = { openUrl("https://simpmusic.org") },
+            )
+        }
+    }
+
+    if (showCountries) {
+        TvCountryPicker(
+            selected = country,
+            onSelect = {
+                onSetCountry(it)
+                showCountries = false
+            },
+            onDismiss = { showCountries = false },
+        )
+    }
+}
+
+// YouTube's `gl` values: the ISO 3166-1 alpha-2 code its charts and search results are chosen by.
+private val TvCountries =
+    listOf(
+        "US" to "United States",
+        "GB" to "United Kingdom",
+        "CA" to "Canada",
+        "AU" to "Australia",
+        "NZ" to "New Zealand",
+        "IE" to "Ireland",
+        "DE" to "Germany",
+        "AT" to "Austria",
+        "CH" to "Switzerland",
+        "FR" to "France",
+        "BE" to "Belgium",
+        "NL" to "Netherlands",
+        "IT" to "Italy",
+        "ES" to "Spain",
+        "PT" to "Portugal",
+        "GR" to "Greece",
+        "SE" to "Sweden",
+        "NO" to "Norway",
+        "DK" to "Denmark",
+        "FI" to "Finland",
+        "PL" to "Poland",
+        "CZ" to "Czechia",
+        "HU" to "Hungary",
+        "RO" to "Romania",
+        "TR" to "Türkiye",
+        "RU" to "Russia",
+        "UA" to "Ukraine",
+        "IL" to "Israel",
+        "SA" to "Saudi Arabia",
+        "AE" to "United Arab Emirates",
+        "EG" to "Egypt",
+        "NG" to "Nigeria",
+        "ZA" to "South Africa",
+        "BR" to "Brazil",
+        "AR" to "Argentina",
+        "CL" to "Chile",
+        "CO" to "Colombia",
+        "PE" to "Peru",
+        "MX" to "Mexico",
+        "IN" to "India",
+        "ID" to "Indonesia",
+        "MY" to "Malaysia",
+        "SG" to "Singapore",
+        "PH" to "Philippines",
+        "VN" to "Vietnam",
+        "TH" to "Thailand",
+        "JP" to "Japan",
+        "KR" to "South Korea",
+        "CN" to "China",
+        "HK" to "Hong Kong",
+        "TW" to "Taiwan",
+    )
+
+private fun tvCountryName(code: String): String = TvCountries.firstOrNull { it.first == code }?.second ?: code
+
+/**
+ * The countries YouTube answers for, as a page of its own: a list inside a dialog would have been a
+ * scrolling box in the middle of a screen, and a list this long is what a page is for.
+ */
+@Composable
+private fun TvCountryPicker(
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { firstFocus.requestFocus() }
+    }
+    BackHandler(enabled = true) { onDismiss() }
+    LazyColumn(
+        Modifier.fillMaxSize().background(SpotifyBlack),
+        contentPadding = PaddingValues(start = 56.dp, end = 56.dp, top = 120.dp, bottom = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Text("YouTube location", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        }
+        item {
+            Text(
+                "Charts, new releases and search results are chosen for this country.",
+                color = SpotifySubtext,
+                fontSize = 16.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        items(TvCountries) { entry ->
+            TvSettingRow(
+                title = entry.second,
+                subtitle = entry.first,
+                icon = if (entry.first == selected) SimpIcons.CheckCircle else SimpIcons.Check,
+                modifier = if (entry.first == TvCountries.first().first) Modifier.focusRequester(firstFocus) else Modifier,
+                onClick = { onSelect(entry.first) },
             )
         }
     }
@@ -842,6 +979,7 @@ private fun TvTopBar(
     isPlaying: Boolean,
     showNowPlayingPill: Boolean,
     accountName: String,
+    accountThumbnailUrl: String,
     onSelect: (TvSection) -> Unit,
     onOpenAccount: () -> Unit,
     onOpenNowPlaying: () -> Unit,
@@ -877,31 +1015,35 @@ private fun TvTopBar(
             TvTopNavItem(
                 label = "Home",
                 selected = section == TvSection.Home,
+                showLabel = !showNowPlayingPill,
                 modifier = Modifier.focusRequester(menuFocus),
-                icon = { Icon(SimpIcons.Home, contentDescription = null) },
+                icon = { Icon(SimpIcons.Home, contentDescription = "Home") },
                 onClick = { onSelect(TvSection.Home) },
             )
             TvTopNavItem(
                 label = "Search",
                 selected = section == TvSection.Search,
-                icon = { Icon(SimpIcons.Search, contentDescription = null) },
+                showLabel = !showNowPlayingPill,
+                icon = { Icon(SimpIcons.Search, contentDescription = "Search") },
                 onClick = { onSelect(TvSection.Search) },
             )
             TvTopNavItem(
                 label = "Your Library",
                 selected = section == TvSection.Library,
-                icon = { Icon(SimpIcons.LibraryMusic, contentDescription = null) },
+                showLabel = !showNowPlayingPill,
+                icon = { Icon(SimpIcons.LibraryMusic, contentDescription = "Your Library") },
                 onClick = { onSelect(TvSection.Library) },
             )
             TvTopNavItem(
                 label = "Settings",
                 selected = section == TvSection.Settings,
-                icon = { Icon(SimpIcons.Settings, contentDescription = null) },
+                showLabel = !showNowPlayingPill,
+                icon = { Icon(SimpIcons.Settings, contentDescription = "Settings") },
                 onClick = { onSelect(TvSection.Settings) },
             )
         }
         TvProfilePill(
-            accountName = accountName,
+            accountThumbnailUrl = accountThumbnailUrl,
             onClick = onOpenAccount,
             modifier = Modifier.align(Alignment.CenterEnd),
         )
@@ -966,49 +1108,42 @@ private fun TvNowPlayingPill(
 
 @Composable
 private fun TvProfilePill(
-    accountName: String,
+    accountThumbnailUrl: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val signedIn = accountName.isNotBlank()
-    // Focusable: on a remote this pill IS the way to the account page, and a row that only draws —
-    // which is all this was — can be seen but never reached.
-    Row(
+    val signedIn = accountThumbnailUrl.isNotBlank()
+    // An icon and nothing else: on a TV the name beside it was the widest thing in the bar, and it
+    // pushed the sections into the middle. The picture says who is listening, the ring says where the
+    // focus is, and the whole of it opens the account page.
+    Box(
         modifier
-            .width(190.dp)
-            .height(44.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.White.copy(alpha = if (focused) 0.16f else 0.10f))
+            .size(52.dp)
+            .clip(CircleShape)
             .border(
-                if (focused) 2.dp else 0.dp,
-                if (focused) Color.White else Color.Transparent,
-                RoundedCornerShape(8.dp),
+                if (focused) 3.dp else 2.dp,
+                if (focused) Color.White else Color.White.copy(alpha = 0.22f),
+                CircleShape,
             ).onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier.size(30.dp).clip(CircleShape).background(SpotifySurfaceHover),
-            contentAlignment = Alignment.Center,
-        ) {
+        if (signedIn) {
+            AsyncImage(
+                model = accountThumbnailUrl,
+                contentDescription = "Account",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(CircleShape),
+            )
+        } else {
             Icon(
                 SimpIcons.Person,
-                contentDescription = null,
-                tint = if (signedIn) SpotifyGreen else SpotifySubtext,
-                modifier = Modifier.size(18.dp),
+                contentDescription = "Account",
+                tint = if (focused) Color.White else SpotifySubtext,
+                modifier = Modifier.size(26.dp),
             )
         }
-        Text(
-            if (signedIn) accountName else "Welcome Guest",
-            color = Color.White,
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
     }
 }
 
@@ -1307,6 +1442,10 @@ private fun TvTopNavItem(
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    // Icons only while the now playing pill is drawn beside them: two names and a pill in one bar
+    // left every item squeezed against its neighbour. The pill already says what is playing, so the
+    // sections keep their symbols and give up their words, and the row breathes again.
+    showLabel: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
     val color = if (selected || focused) Color.White else SpotifySubtext
@@ -1321,20 +1460,22 @@ private fun TvTopNavItem(
                 RoundedCornerShape(10.dp),
             ).onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = if (showLabel) 18.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (showLabel) 10.dp else 0.dp),
     ) {
         CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides color) {
-            Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { icon() }
+            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { icon() }
         }
-        Text(
-            label,
-            color = color,
-            fontSize = 17.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-        )
+        if (showLabel) {
+            Text(
+                label,
+                color = color,
+                fontSize = 17.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1651,7 +1792,9 @@ private fun TvSquareCard(
 @Composable
 private fun TvLibraryScreen(
     viewModel: HomeViewModel,
+    signedIn: Boolean,
     onOpenContent: (Content) -> Unit,
+    onLogIn: () -> Unit,
 ) {
     val homeItems by viewModel.homeItemList.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
@@ -1666,7 +1809,13 @@ private fun TvLibraryScreen(
     val contents =
         remember(homeItems, selectedFilter) {
             val singular = selectedFilter.dropLastWhile { it == 's' }
-            val shelf = homeItems.firstOrNull { it.title.contains(singular, ignoreCase = true) }
+            val chips = listOf("Playlists", "Albums", "Artists", "Podcasts")
+            val shelf =
+                homeItems.firstOrNull { it.title.contains(singular, ignoreCase = true) }
+                    // Nothing YouTube named the way the chip is: the shelf at the chip's own place
+                    // in the row, so pressing a chip always moves the page. A chip that only
+                    // changed its own highlight — which is what this did — was a dead button.
+                    ?: homeItems.getOrNull(chips.indexOf(selectedFilter).coerceAtLeast(0))
             val fromShelf = shelf?.contents.orEmpty().filterNotNull()
             val all =
                 homeItems
@@ -1678,6 +1827,32 @@ private fun TvLibraryScreen(
 
     Column(Modifier.fillMaxSize().padding(top = 96.dp, start = 40.dp, end = 40.dp)) {
         Text("Your Library", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        // Signed out there is no library to open at all, so the page says so instead of showing an
+        // empty grid: what is popular in this TV's country, and the way to sign in for the rest.
+        if (!signedIn) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    "Log in to access your YouTube library",
+                    color = SpotifySubtext,
+                    fontSize = 18.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(onClick = onLogIn) {
+                    Text("Log in")
+                }
+            }
+            Text(
+                "Popular in your country",
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+        }
         Row(
             Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 22.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
