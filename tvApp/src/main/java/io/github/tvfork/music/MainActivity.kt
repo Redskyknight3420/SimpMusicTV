@@ -14,7 +14,6 @@ import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.domain.mediaservice.handler.ToastType
 import com.maxrave.media3.di.setServiceActivitySession
 import com.maxrave.media3.di.startService
-import com.maxrave.simpmusic.SimpMusicTvApp
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import org.koin.android.ext.android.inject
 import org.koin.core.context.loadKoinModules
@@ -59,7 +58,7 @@ class MainActivity : AppCompatActivity() {
         readIntent(intent)
         viewModel.checkIsRestoring()
         setContent {
-            SimpMusicTvApp(viewModel)
+            TvApp(viewModel)
         }
     }
 

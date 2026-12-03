@@ -117,4 +117,12 @@ dependencies {
     // with activity-compose rather than being declared again here.
     implementation(platform(libs.compose.bom))
     implementation(libs.activity.compose)
+    implementation(libs.foundation)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
+    implementation(libs.koin.compose)
+    implementation(libs.koin.compose.viewmodel)
+    implementation(libs.androidx.lifecycle.runtimeCompose)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
 }
