@@ -418,7 +418,7 @@ private fun TvHomeScreen(
                 }
             }
         }
-        items(homeItems) { shelf ->
+        homeItems.forEach { shelf ->
             val contents = shelf.contents.orEmpty().filterNotNull()
             if (contents.isNotEmpty()) {
                 item {
