@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -147,6 +148,8 @@ fun TvApp(viewModel: SharedViewModel) {
     val screenData by viewModel.nowPlayingScreenData.collectAsStateWithLifecycle()
     val queueFlow = remember(viewModel) { viewModel.getQueueDataState() }
     val queue by queueFlow.collectAsStateWithLifecycle()
+    val menuFocus = remember { FocusRequester() }
+    val playerFocus = remember { FocusRequester() }
 
     val playTrack: (Track) -> Unit = { track ->
         scope.launch {
@@ -226,6 +229,7 @@ fun TvApp(viewModel: SharedViewModel) {
                 TvSection.Home ->
                     TvHomeScreen(
                         viewModel = homeViewModel,
+                        menuFocus = menuFocus,
                         onOpenContent = openContent,
                         onPlayAll = { item ->
                             item.playAllEndpoint?.let { endpoint ->
@@ -263,15 +267,19 @@ fun TvApp(viewModel: SharedViewModel) {
                 )
             }
 
-            if (!showNowPlaying && playlistContent == null) {
+            if (!showNowPlaying) {
                 TvTopBar(
                     section = section,
+                    menuFocus = menuFocus,
                     nowTitle = nowPlaying?.mediaItem?.metadata?.title.orEmpty(),
                     nowArtist = nowPlaying?.mediaItem?.metadata?.artist.orEmpty(),
                     nowArtwork = nowPlaying?.mediaItem?.metadata?.artworkUri,
                     hasNowPlaying = nowPlaying?.isNotEmpty() == true,
                     isPlaying = controls.isPlaying,
-                    onSelect = { section = it },
+                    onSelect = {
+                        playlistContent = null
+                        section = it
+                    },
                     onOpenNowPlaying = { showNowPlaying = true },
                 )
             }
@@ -291,6 +299,7 @@ fun TvApp(viewModel: SharedViewModel) {
                     timelineFlow = viewModel.timeline,
                     showQueue = showQueue,
                     showLyrics = showLyrics,
+                    playerFocus = playerFocus,
                     onBack = {
                         showQueue = false
                         showLyrics = false
@@ -323,6 +332,7 @@ fun TvApp(viewModel: SharedViewModel) {
 @Composable
 private fun TvTopBar(
     section: TvSection,
+    menuFocus: FocusRequester,
     nowTitle: String,
     nowArtist: String,
     nowArtwork: Any?,
@@ -349,13 +359,14 @@ private fun TvTopBar(
             )
         }
         Row(
-            Modifier.align(Alignment.Center),
+            Modifier.align(Alignment.Center).focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TvTopNavItem(
                 label = "Home",
                 selected = section == TvSection.Home,
+                modifier = Modifier.focusRequester(menuFocus),
                 icon = { Icon(SimpIcons.Home, contentDescription = null) },
                 onClick = { onSelect(TvSection.Home) },
             )
@@ -460,11 +471,12 @@ private fun TvTopNavItem(
     selected: Boolean,
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     val color = if (selected || focused) Color.White else SpotifySubtext
     Row(
-        Modifier
+        modifier
             .height(42.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (focused) Color.White.copy(alpha = 0.10f) else Color.Transparent)
@@ -494,6 +506,7 @@ private fun TvTopNavItem(
 @Composable
 private fun TvHomeScreen(
     viewModel: HomeViewModel,
+    menuFocus: FocusRequester,
     onOpenContent: (Content) -> Unit,
     onPlayAll: (HomeItem) -> Unit,
 ) {
@@ -521,6 +534,7 @@ private fun TvHomeScreen(
                 title = hero?.title.orEmpty(),
                 artwork = hero?.thumbnails?.lastOrNull()?.url,
                 modifier = Modifier.focusRequester(heroFocus),
+                onNavigateUp = { runCatching { menuFocus.requestFocus() } },
                 onClick = { hero?.let(onOpenContent) },
             )
         }
@@ -624,6 +638,7 @@ private fun TvHero(
     artwork: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onNavigateUp: () -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
@@ -635,7 +650,14 @@ private fun TvHero(
                 if (focused) 2.dp else 0.dp,
                 if (focused) Color.White else Color.Transparent,
             ).onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick),
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                    onNavigateUp()
+                    true
+                } else {
+                    false
+                }
+            }.clickable(onClick = onClick),
     ) {
         AsyncImage(
             model = artwork,
@@ -1037,6 +1059,12 @@ private fun TvPlaylistScreen(
     var tracks by remember(content) { mutableStateOf<List<Track>>(emptyList()) }
     var continuation by remember(content) { mutableStateOf<String?>(null) }
     var loading by remember(content) { mutableStateOf(true) }
+    val playAllFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { playAllFocus.requestFocus() }
+    }
 
     LaunchedEffect(content) {
         val endpoint = content.playEndpoint
@@ -1063,7 +1091,7 @@ private fun TvPlaylistScreen(
         Modifier
             .fillMaxSize()
             .background(SpotifyBlack)
-            .padding(horizontal = 40.dp, vertical = 24.dp),
+            .padding(start = 40.dp, top = 96.dp, end = 40.dp, bottom = 24.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -1105,7 +1133,7 @@ private fun TvPlaylistScreen(
                     onClick = {
                         if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, continuation)
                     },
-                    modifier = Modifier.padding(top = 16.dp),
+                    modifier = Modifier.padding(top = 16.dp).focusRequester(playAllFocus),
                 ) {
                     Text("Play all")
                 }
@@ -1155,6 +1183,7 @@ private fun TvNowPlayingScreen(
     timelineFlow: StateFlow<TimeLine>,
     showQueue: Boolean,
     showLyrics: Boolean,
+    playerFocus: FocusRequester,
     onBack: () -> Unit,
     onToggleQueue: () -> Unit,
     onToggleLyrics: () -> Unit,
@@ -1169,6 +1198,10 @@ private fun TvNowPlayingScreen(
 ) {
     BackHandler(enabled = showQueue) { onToggleQueue() }
     BackHandler(enabled = showLyrics) { onToggleLyrics() }
+    LaunchedEffect(Unit) {
+        delay(160)
+        runCatching { playerFocus.requestFocus() }
+    }
 
     Row(Modifier.fillMaxSize().background(SpotifyBlack)) {
         Column(
@@ -1256,6 +1289,7 @@ private fun TvNowPlayingScreen(
                         .height(58.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF1A1A1A))
+                        .focusGroup()
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1275,6 +1309,7 @@ private fun TvNowPlayingScreen(
                             .size(46.dp)
                             .clip(CircleShape)
                             .background(Color.White)
+                            .focusRequester(playerFocus)
                             .clickable(onClick = onPlayPause),
                         contentAlignment = Alignment.Center,
                     ) {
