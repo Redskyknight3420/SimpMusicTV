@@ -75,6 +75,7 @@ import com.maxrave.simpmusic.expect.openUrl
 import com.maxrave.simpmusic.expect.ui.LocalAppWindowHeight
 import com.maxrave.simpmusic.expect.ui.layerBackdrop
 import com.maxrave.simpmusic.expect.ui.LocalAppBackdrop
+import com.maxrave.simpmusic.expect.ui.PlatformBackHandler
 import com.maxrave.simpmusic.expect.ui.rememberBackdrop
 import com.maxrave.simpmusic.extension.copy
 import com.maxrave.simpmusic.ui.component.AppBottomNavigationBar
@@ -84,6 +85,7 @@ import com.maxrave.simpmusic.ui.component.LiquidGlassAppBottomNavigationBar
 import com.maxrave.simpmusic.ui.component.LocalAppDialogOpen
 import com.maxrave.simpmusic.ui.component.LocalNowPlayingOpen
 import com.maxrave.simpmusic.ui.component.LocalUserStarted
+import com.maxrave.simpmusic.ui.component.TvNavigationRail
 import com.maxrave.simpmusic.ui.icon.ArrowForwardIos
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.navigation.destination.home.AnalyticsDestination
@@ -158,6 +160,10 @@ fun App(
     // already leaves room above the panels, and 8dp more under it put twice the space below the
     // title as above it.
     desktopPanelTop: Dp = 8.dp,
+    // Android TV displays the same UI as the phone and tablet, but laid out for a remote: a wide
+    // focusable rail instead of the bottom bar, no mini player, and the Now Playing panel opened
+    // from that rail. Off on every other target.
+    isTelevision: Boolean = false,
 ) {
     val windowSize = currentWindowAdaptiveInfo().windowSizeClass
     val navController = rememberNavController()
@@ -515,8 +521,16 @@ fun App(
     var isScrolledToTop by rememberSaveable {
         mutableStateOf(false)
     }
-    val isTablet = windowSize.isWidthAtLeastBreakpoint(WIDTH_DP_MEDIUM_LOWER_BOUND)
-    val isTabletLandscape = isTablet && currentOrientation() == Orientation.LANDSCAPE
+    // A TV is always wide: the tablet layout is the right shell for it, whatever the panel reports.
+    val isTablet = isTelevision || windowSize.isWidthAtLeastBreakpoint(WIDTH_DP_MEDIUM_LOWER_BOUND)
+    // TVs are landscape by design; a portrait report from the panel must not fall back to the phone
+    // sheet, which would put Now Playing over the rail.
+    val isTabletLandscape = isTelevision || (isTablet && currentOrientation() == Orientation.LANDSCAPE)
+
+    // Back closes the TV's Now Playing panel, the same as the phone sheet, instead of leaving the app.
+    PlatformBackHandler(enabled = isTelevision && isShowNowPlaylistScreen && !isInFullscreen) {
+        isShowNowPlaylistScreen = false
+    }
 
     AppTheme(
         themeMode = themeMode,
@@ -638,7 +652,8 @@ fun App(
                 ) {
                     val tabletMiniPlayer: @Composable (Modifier) -> Unit = { modifier ->
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = isShowMiniPlayer && isTablet && !isInFullscreen,
+                            // A remote never uses a touch mini player; the rail has Now Playing.
+                            visible = isShowMiniPlayer && isTablet && !isInFullscreen && !isTelevision,
                             modifier = modifier,
                             enter = fadeIn() + slideInHorizontally(),
                             exit = fadeOut(),
@@ -714,7 +729,18 @@ fun App(
                                     ),
                             ) {
                                 if (isTablet && !isInFullscreen) {
-                                    if (isDesktopShell) {
+                                    if (isTelevision) {
+                                        TvNavigationRail(
+                                            navController = navController,
+                                            showAnalyticsTab = showAnalyticsTab,
+                                            showMixForYouTab = showMixForYouTab,
+                                            isNowPlayingOpen = isShowNowPlaylistScreen,
+                                            onOpenNowPlaying = { isShowNowPlaylistScreen = true },
+                                            modifier = Modifier.padding(start = 8.dp, top = desktopPanelTop, bottom = 8.dp),
+                                        ) { klass ->
+                                            viewModel.reloadDestination(klass)
+                                        }
+                                    } else if (isDesktopShell) {
                                         DesktopSidebar(
                                             navController = navController,
                                             containerColor = desktopPanel,
