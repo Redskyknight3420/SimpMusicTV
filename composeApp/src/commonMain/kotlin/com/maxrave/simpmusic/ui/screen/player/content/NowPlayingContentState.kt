@@ -154,6 +154,12 @@ class NowPlayingContentState(
      * at startup is still being rebuilt: the same id the comments sheet uses.
      */
     val videoId: String? = null,
+    /**
+     * Blackout is on: the page is painted black and the music goes on playing. Owned by the shell
+     * rather than by a style, because it hides the whole NEW PAGE — a style that hid it itself
+     * would leave the lyrics panel and the sheet's own edge on screen.
+     */
+    val blackout: Boolean = false,
 )
 
 /**
@@ -192,4 +198,6 @@ class NowPlayingContentActions(
     val onRemoveQueueItem: (index: Int) -> Unit,
     /** Opens the full song sheet for one queue entry; `index` is absolute, as above. */
     val onQueueItemMore: (index: Int, track: Track) -> Unit,
+    /** Turns Blackout on or off. The default keeps a style that never draws the button compiling. */
+    val onToggleBlackout: () -> Unit = {},
 )

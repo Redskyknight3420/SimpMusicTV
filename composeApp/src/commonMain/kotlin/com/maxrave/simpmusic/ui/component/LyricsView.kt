@@ -529,9 +529,19 @@ fun LyricsView(
             }
         }
 
+    // The sung LINE, read off the same frame-interpolated playhead the word wipe uses below.
+    //
+    // Off the raw tick it could only move when the player published a position, so the highlight
+    // — and the scroll with it — landed on the new line up to one tick after the ear reached it.
+    // Fifty milliseconds at a tick, and a whole tick visible on a device that publishes slower:
+    // that is the "the lyrics are a beat behind" this removes.
+    //
+    // Held as State, so the list is still told only when the LINE changes: the playhead moves
+    // sixty times a second inside this, and currentLineIndex stays put.
+    val smoothNowMs = rememberSmoothPlayhead(current.current, enabled = timedLineIndexes.isNotEmpty())
     val currentLineIndex by remember(timedLineIndexes) {
         derivedStateOf {
-            val now = current.current - lyricsOffsetMs
+            val now = smoothNowMs.value - lyricsOffsetMs
             if (now <= 0L) -1 else timedLineIndexes.activeIndexAt(now)
         }
     }

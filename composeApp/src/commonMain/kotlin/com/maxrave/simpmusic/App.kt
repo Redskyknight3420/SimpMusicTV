@@ -98,10 +98,13 @@ import com.maxrave.simpmusic.ui.navigation.destination.library.MixForYouDestinat
 import com.maxrave.simpmusic.ui.navigation.destination.list.AlbumDestination
 import com.maxrave.simpmusic.ui.navigation.destination.list.ArtistDestination
 import com.maxrave.simpmusic.ui.navigation.destination.list.PlaylistDestination
+import com.maxrave.simpmusic.ui.navigation.destination.login.LoginDestination
 import com.maxrave.simpmusic.ui.navigation.destination.player.FullscreenDestination
 import com.maxrave.simpmusic.ui.navigation.destination.search.SearchDestination
 import com.maxrave.simpmusic.ui.navigation.graph.AppNavigationGraph
 import com.maxrave.simpmusic.ui.screen.MiniPlayer
+import com.maxrave.simpmusic.ui.screen.login.WELCOME_SEEN_KEY
+import com.maxrave.simpmusic.ui.screen.login.WelcomeScreen
 import com.maxrave.simpmusic.ui.screen.other.UnofficialBuildScreen
 import com.maxrave.simpmusic.ui.screen.player.NowPlayingScreen
 import com.maxrave.simpmusic.ui.screen.player.NowPlayingScreenContent
@@ -153,6 +156,9 @@ import kotlin.time.ExperimentalTime
 @Composable
 fun App(
     viewModel: SharedViewModel = koinInject(),
+    // Read here for the profile page below: the same store the Home header reads its account
+    // name from, so the two cannot disagree about who is listening.
+    dataStoreManager: DataStoreManager = koinInject(),
     showDesktopNotificationPermissionDialog: Boolean = false,
     onDismissDesktopNotificationPermissionDialog: (doNotShowAgain: Boolean) -> Unit = {},
     onOpenDesktopNotificationSettings: (doNotShowAgain: Boolean) -> Unit = {},
@@ -174,6 +180,15 @@ fun App(
     val updateData by viewModel.updateResponse.collectAsStateWithLifecycle()
     val intent by viewModel.intent.collectAsStateWithLifecycle()
     val showNotificationPermissionDialog by viewModel.showNotificationPermissionDialog.collectAsStateWithLifecycle()
+
+    // "Who's listening?": answered once, and asked again only while no answer has ever been stored
+    // — a fresh install, or a reinstall that restored nothing. Read as a plain DataStore value
+    // rather than as a flag of its own, so signing out (which blanks the stored name) is the GUEST
+    // case and needs no separate bookkeeping.
+    var showWelcome by remember { mutableStateOf(false) }
+    LaunchedEffect(dataStoreManager) {
+        if (dataStoreManager.getString(WELCOME_SEEN_KEY).first() != TRUE) showWelcome = true
+    }
 
     val isLiquidGlassEnabled by viewModel.getEnableLiquidGlass().collectAsStateWithLifecycle(DataStoreManager.FALSE)
     val titleMarquee by viewModel.getTitleMarquee().collectAsStateWithLifecycle(true)
@@ -916,6 +931,20 @@ fun App(
                             isShowNowPlaylistScreen = false
                         }
                     }
+                }
+
+                // The profile page, over everything it greets. Declared here so the app's own
+                // dialogs below stay above it, and drawn above the sheets so it cannot be buried
+                // under a Now Playing panel restored at startup. Never on a TV: it is picked with a
+                // remote that has no profile of its own to start one from.
+                if (showWelcome && !isTelevision) {
+                    WelcomeScreen(
+                        onContinueAsGuest = { showWelcome = false },
+                        onLogIn = {
+                            showWelcome = false
+                            navController.navigate(LoginDestination)
+                        },
+                    )
                 }
 
                 if (sleepTimerState.isDone) {

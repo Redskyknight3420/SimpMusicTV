@@ -4,6 +4,8 @@ package com.maxrave.simpmusic.ui.screen.player
 
 import androidx.compose.animation.Animatable
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -19,15 +21,30 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +59,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -78,6 +97,7 @@ import com.maxrave.simpmusic.ui.component.AddLyricsSheet
 import com.maxrave.simpmusic.ui.component.AddToPlaylistModalBottomSheet
 import com.maxrave.simpmusic.ui.component.FullscreenLyricsContent
 import com.maxrave.simpmusic.ui.component.FullscreenLyricsSheet
+import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.component.CommentsBottomSheet
 import com.maxrave.simpmusic.ui.component.InfoPlayerBottomSheet
 import com.maxrave.domain.data.model.browse.album.Track
@@ -89,6 +109,8 @@ import com.maxrave.simpmusic.ui.component.QueuePosition
 import com.maxrave.simpmusic.ui.component.VoteLyricsDialog
 import com.maxrave.simpmusic.ui.component.YouTubeDislikeState
 import com.maxrave.simpmusic.ui.icon.KeyboardArrowDown
+import com.maxrave.simpmusic.ui.icon.Close
+import com.maxrave.simpmusic.ui.icon.Fullscreen
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.navigation.destination.home.ListenTogetherDestination
 import com.maxrave.simpmusic.ui.navigation.destination.list.ArtistDestination
@@ -101,6 +123,7 @@ import com.maxrave.simpmusic.ui.screen.player.content.NowPlayingContentM3Express
 import com.maxrave.simpmusic.ui.screen.player.content.NowPlayingContentSpotify
 import com.maxrave.simpmusic.ui.screen.player.content.NowPlayingContentState
 import com.maxrave.simpmusic.ui.screen.player.content.PlayerBackdropColor
+import com.maxrave.simpmusic.ui.theme.typo
 import com.maxrave.simpmusic.ui.screen.player.content.fullscreenCanvas
 import com.maxrave.simpmusic.ui.screen.player.content.toAudioQualityLabel
 import com.maxrave.simpmusic.viewModel.LyricsProvider
@@ -117,6 +140,9 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import kotlin.math.abs
+import simpmusic.composeapp.generated.resources.Res
+import simpmusic.composeapp.generated.resources.cancel
+import simpmusic.composeapp.generated.resources.lyrics
 
 private const val TAG = "NowPlayingScreen"
 
@@ -124,6 +150,15 @@ private const val TAG = "NowPlayingScreen"
 // closing gets out of the way.
 private const val FULLSCREEN_LYRICS_ENTER_MS = 300
 private const val FULLSCREEN_LYRICS_EXIT_MS = 220
+
+// The lyrics panel: in a little slower than out, the same rhythm the full page opens and closes with.
+private const val LYRICS_PANEL_ENTER_MS = 320
+private const val LYRICS_PANEL_EXIT_MS = 240
+
+// How much of the sheet the panel covers. Three quarters: enough of a page of lyrics to be read
+// without scrolling to the top of it, while the artwork above stays in sight as the context of what
+// is being sung — a full-height panel is the full page again, one layer down.
+private const val LYRICS_PANEL_HEIGHT_FRACTION = 0.75f
 
 @OptIn(ExperimentalFoundationApi::class)
 @ExperimentalMaterial3Api
@@ -588,6 +623,18 @@ fun NowPlayingScreenContent(
         mutableIntStateOf(-1)
     }
 
+    // Lyrics from the bottom: the styles' own "Show"/lyrics button opens this panel instead of the
+    // full-height page, which the panel still offers one tap further.
+    var showLyricsPanel by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    // Blackout: the page goes black and the player is left running. Saveable, because a rotation
+    // recreates this activity and a page that came back lit would have been a lullaby undone.
+    var blackout by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     // Canvas subtitle sync
     LaunchedEffect(timelineState, screenDataState.lyricsData?.lyrics, lyricsOffsetMs) {
         val lyrics = screenDataState.lyricsData?.lyrics
@@ -663,6 +710,7 @@ fun NowPlayingScreenContent(
             lyricsOffsetMs = lyricsOffsetMs.toLong(),
             videoAspectRatio = rememberVideoAspectRatio(MAIN_PLAYER) ?: 16f / 9,
             videoId = commentsVideoId,
+            blackout = blackout,
         )
     val actions =
         NowPlayingContentActions(
@@ -716,7 +764,9 @@ fun NowPlayingScreenContent(
                 commentDraft = draft
                 showCommentsSheet = true
             },
-            onShowFullscreenLyrics = { showFullscreenLyrics = true },
+            // The styles' lyrics button now rises the panel from the bottom rather than replacing
+            // the page with the full-height one; the panel itself carries the way to that page.
+            onShowFullscreenLyrics = { showLyricsPanel = true },
             onShowVoteDialog = { showVoteDialog = true },
             onLyricsOffsetChange = { sharedViewModel.setLyricsOffsetMs(it) },
             onEnterFullscreenVideo = {
@@ -734,6 +784,7 @@ fun NowPlayingScreenContent(
                 mediaPlayerHandler.removeMediaItem(index)
             },
             onQueueItemMore = { index, track -> queueMoreFor = index to track },
+            onToggleBlackout = { blackout = !blackout },
         )
 
     // Below `state`/`actions`: the landscape lyrics layout renders the current style's own track row
@@ -975,29 +1026,132 @@ fun NowPlayingScreenContent(
         )
     }
 
-    when (nowPlayingStyle) {
-        DataStoreManager.NOW_PLAYING_STYLE_M3_EXPRESSIVE ->
-            NowPlayingContentM3Expressive(
-                state = state,
-                actions = actions,
-            )
+    // The style's own page, plus the two layers no style owns: the lyrics panel and Blackout.
+    //
+    // A Box of its own, because both have to sit against the edge of the SHEET. Aligned inside a
+    // style's page instead, they would follow that page — the Spotify style's column scrolls, so a
+    // panel parked at the bottom of a long page sits off the bottom of the screen.
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (nowPlayingStyle) {
+            DataStoreManager.NOW_PLAYING_STYLE_M3_EXPRESSIVE ->
+                NowPlayingContentM3Expressive(
+                    state = state,
+                    actions = actions,
+                )
 
-        DataStoreManager.NOW_PLAYING_STYLE_APPLE_MUSIC ->
-            NowPlayingContentAppleMusic(
-                state = state,
-                actions = actions,
-            )
+            DataStoreManager.NOW_PLAYING_STYLE_APPLE_MUSIC ->
+                NowPlayingContentAppleMusic(
+                    state = state,
+                    actions = actions,
+                )
 
-        DataStoreManager.NOW_PLAYING_STYLE_SOUNDCLOUD ->
-            NowPlayingContentSoundCloud(
-                state = state,
-                actions = actions,
-            )
+            DataStoreManager.NOW_PLAYING_STYLE_SOUNDCLOUD ->
+                NowPlayingContentSoundCloud(
+                    state = state,
+                    actions = actions,
+                )
 
-        else ->
-            NowPlayingContentSpotify(
-                state = state,
-                actions = actions,
+            else ->
+                NowPlayingContentSpotify(
+                    state = state,
+                    actions = actions,
+                )
+        }
+
+        // Lyrics from the bottom: the lyrics rise from the bottom edge as a panel of their own over
+        // the page, instead of as a page that replaces it. Tapping a line still seeks — the panel
+        // hosts the same renderer the styles do, so nothing about the lyrics changes here.
+        AnimatedVisibility(
+            visible = showLyricsPanel,
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            // Up from the bottom edge, and back down to it. A fade in place read as the page itself
+            // flickering, because nothing moved towards where the lyrics were opened from.
+            enter =
+                slideInVertically(
+                    animationSpec = tween(LYRICS_PANEL_ENTER_MS, easing = FastOutSlowInEasing),
+                    initialOffsetY = { it },
+                ) + fadeIn(tween(LYRICS_PANEL_ENTER_MS)),
+            exit =
+                slideOutVertically(
+                    animationSpec = tween(LYRICS_PANEL_EXIT_MS, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it },
+                ) + fadeOut(tween(LYRICS_PANEL_EXIT_MS)),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(LYRICS_PANEL_HEIGHT_FRACTION)
+                        // Rounded at the top only: a panel that rises from the bottom edge has
+                        // its square edge off screen, and squaring the top would read as a card
+                        // pasted on the page rather than a sheet of it.
+                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .background(PlayerBackdropColor)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(Res.string.lyrics),
+                        style = typo().labelMedium,
+                        color = Color.White,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    // The full page is still there, one tap further: this panel is the quick read,
+                    // not the replacement for it.
+                    IconButton(
+                        onClick = {
+                            showLyricsPanel = false
+                            showFullscreenLyrics = true
+                        },
+                    ) {
+                        Icon(
+                            imageVector = SimpIcons.Fullscreen,
+                            contentDescription = stringResource(Res.string.lyrics),
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = { showLyricsPanel = false }) {
+                        Icon(
+                            imageVector = SimpIcons.Close,
+                            contentDescription = stringResource(Res.string.cancel),
+                            tint = Color.White,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                // A song without lyrics keeps the panel empty rather than opening the "add lyrics"
+                // sheet by itself: the panel has no handle of its own to reach one from, and the
+                // page behind it still has every button it had.
+                screenDataState.lyricsData?.let { lyrics ->
+                    LyricsView(
+                        lyricsData = lyrics,
+                        timeLine = sharedViewModel.timeline,
+                        onLineClick = { fraction ->
+                            sharedViewModel.onUIEvent(UIEvent.UpdateProgress(fraction))
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
+        // Blackout: the whole page painted black while the player is left exactly as it was, so the
+        // music carries on and the screen stops being a light in a dark room. Declared last, so it
+        // covers the lyrics panel too, and a tap anywhere brings the page back — the way it went.
+        if (blackout) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                        ) { blackout = false },
             )
+        }
     }
 }

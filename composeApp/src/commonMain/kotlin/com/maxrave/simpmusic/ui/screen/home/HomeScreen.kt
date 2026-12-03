@@ -210,6 +210,7 @@ import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import simpmusic.composeapp.generated.resources.Res
 import simpmusic.composeapp.generated.resources.all
+import simpmusic.composeapp.generated.resources.add_an_account
 import simpmusic.composeapp.generated.resources.cancel
 import simpmusic.composeapp.generated.resources.chart
 import simpmusic.composeapp.generated.resources.commute
@@ -236,6 +237,7 @@ import simpmusic.composeapp.generated.resources.relax
 import simpmusic.composeapp.generated.resources.romance
 import simpmusic.composeapp.generated.resources.sad
 import simpmusic.composeapp.generated.resources.sleep
+import simpmusic.composeapp.generated.resources.switch_account
 import simpmusic.composeapp.generated.resources.top_artists
 import simpmusic.composeapp.generated.resources.warning
 import simpmusic.composeapp.generated.resources.what_is_best_choice_today
@@ -1303,6 +1305,24 @@ private fun HomeAccountButton(
                     Text(stringResource(Res.string.log_in_to_YouTube), color = LocalContentColor.current)
                 }
             }
+            // The second way out of the header: the same login screen again, which is where an
+            // ADDITIONAL account is stored. The guest had no path to it at all — the only button
+            // here was "Log in", which replaces the guest state rather than adding beside it.
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(if (signedIn) Res.string.switch_account else Res.string.add_an_account),
+                        style = typo().bodyMedium,
+                    )
+                },
+                // A person, not PersonAdd: the guest case has no profile to add a badge to, and
+                // the avatar above this menu is already the person glyph.
+                leadingIcon = { Icon(SimpIcons.Person, contentDescription = null) },
+                onClick = {
+                    menuOpen = false
+                    navController.navigate(LoginDestination)
+                },
+            )
         }
     }
 }

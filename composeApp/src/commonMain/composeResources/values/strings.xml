@@ -397,6 +397,11 @@
     <string name="add_an_account">Add an account</string>
     <string name="signed_in">Signed in</string>
     <string name="guest">Guest</string>
+    <string name="who_is_listening">Who’s listening?</string>
+    <string name="choose_a_profile">Pick your account to carry on where you left off, or listen as a guest.</string>
+    <string name="continue_as_guest">Continue as a guest</string>
+    <string name="switch_account">Switch account</string>
+    <string name="blackout_mode">Blackout</string>
     <string name="log_out_warning">Log out from all account?</string>
     <string name="play_next">Play next</string>
     <string name="codec">Codec</string>

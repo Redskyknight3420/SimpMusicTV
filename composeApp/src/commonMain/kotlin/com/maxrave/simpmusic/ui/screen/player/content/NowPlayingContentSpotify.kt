@@ -141,6 +141,7 @@ import com.maxrave.simpmusic.ui.component.lyrics.toShareLyricsLines
 import com.maxrave.simpmusic.ui.component.rememberHolderPainter
 import com.maxrave.simpmusic.ui.icon.AvTimer
 import com.maxrave.simpmusic.ui.icon.CommentOutline
+import com.maxrave.simpmusic.ui.icon.DarkMode
 import com.maxrave.simpmusic.ui.icon.Forward5
 import com.maxrave.simpmusic.ui.icon.Fullscreen
 import com.maxrave.simpmusic.ui.icon.Headphones
@@ -169,6 +170,7 @@ import org.jetbrains.compose.resources.stringResource
 import simpmusic.composeapp.generated.resources.Res
 import simpmusic.composeapp.generated.resources.artists
 import simpmusic.composeapp.generated.resources.audio_output
+import simpmusic.composeapp.generated.resources.blackout_mode
 import simpmusic.composeapp.generated.resources.comments
 import simpmusic.composeapp.generated.resources.crossfading
 import simpmusic.composeapp.generated.resources.description
@@ -195,6 +197,12 @@ import simpmusic.composeapp.generated.resources.view_count
 
 // stripRichSyncTimestamps() lives in NowPlayingContentState.kt (same package) so both
 // content styles share one copy.
+
+// How much of the palette tint this page paints stays opaque. The blurred sleeve behind the page
+// (NowPlayingGlassBackdrop) is what this colours, so an opaque tint — which is what it was — is
+// exactly the flat backdrop that hid it: the artwork showed only where the gradient had faded out.
+// Low enough to be glass, high enough that white text on a bright sleeve still reads.
+private const val GLASS_BACKDROP_TINT_ALPHA = 0.45f
 
 /**
  * The original Spotify-inspired Now Playing UI, moved verbatim out of
@@ -266,6 +274,14 @@ fun NowPlayingContentSpotify(
     }
 
     Box {
+        // Liquid-glass backdrop: the sleeve itself, full bleed and blurred, under the palette tint
+        // this page paints over it (see GLASS_BACKDROP_TINT_ALPHA) — the page then reads as one
+        // sheet of glass over the artwork instead of as the flat colour sampled from it. Skipped
+        // where a canvas or a video fills the page: that layer IS the backdrop, and nothing would
+        // ever be seen under it.
+        if (state.showHideMiddleLayout) {
+            NowPlayingGlassBackdrop(url = state.screenData.thumbnailURL)
+        }
         Column(
             Modifier
                 .verticalScroll(
@@ -282,7 +298,10 @@ fun NowPlayingContentSpotify(
                             // is drawn over just the first screen height. Using background() for
                             // the gradient instead would stretch it across the entire content,
                             // which is what made it run on forever while scrolling.
-                            .background(PlayerBackdropColor)
+                            //
+                            // Half-transparent: the blurred sleeve behind this page is what the
+                            // tint colours, and an opaque tint is the flat backdrop that hid it.
+                            .background(PlayerBackdropColor.copy(alpha = GLASS_BACKDROP_TINT_ALPHA))
                             .drawBehind {
                                 val gradientHeight = screenInfo.hPX.toFloat()
                                 val area = Size(size.width, gradientHeight)
@@ -292,8 +311,8 @@ fun NowPlayingContentSpotify(
                                         Brush.linearGradient(
                                             colors =
                                                 listOf(
-                                                    state.startColor.value,
-                                                    state.endColor.value,
+                                                    state.startColor.value.copy(alpha = GLASS_BACKDROP_TINT_ALPHA),
+                                                    state.endColor.value.copy(alpha = GLASS_BACKDROP_TINT_ALPHA),
                                                 ),
                                             start = state.gradientOffset.start,
                                             end = state.gradientOffset.end,
@@ -309,7 +328,11 @@ fun NowPlayingContentSpotify(
                                     brush =
                                         smoothScrimBrush(
                                             from = PlayerBackdropColor.copy(alpha = 0f),
-                                            to = PlayerBackdropColor,
+                                            // Held at the tint's own opacity rather than opaque:
+                                            // the fade exists to steady the bottom of the page,
+                                            // and ending at full black would be the flat backdrop
+                                            // that hides the sleeve behind the last rows.
+                                            to = PlayerBackdropColor.copy(alpha = GLASS_BACKDROP_TINT_ALPHA),
                                             startY = 0f,
                                             // Reaches full opacity at 95% and is held there by Clamp,
                                             // same as the old `0.95f to PlayerBackdropColor` stop.
@@ -1131,6 +1154,23 @@ fun NowPlayingContentSpotify(
                                                         )
                                                     }
                                                 }
+                                                // Blackout: the page goes black and the music
+                                                // keeps playing. Cyan while it is on, the way the
+                                                // output button marks a remote output.
+                                                IconButton(
+                                                    modifier =
+                                                        Modifier
+                                                            .size(24.dp)
+                                                            .aspectRatio(1f)
+                                                            .clip(CircleShape),
+                                                    onClick = { actions.onToggleBlackout() },
+                                                ) {
+                                                    Icon(
+                                                        imageVector = SimpIcons.DarkMode,
+                                                        tint = if (state.blackout) Color.Cyan else Color.White,
+                                                        contentDescription = stringResource(Res.string.blackout_mode),
+                                                    )
+                                                }
                                             }
 
                                             Row(
@@ -1304,7 +1344,10 @@ fun NowPlayingContentSpotify(
                             modifier = Modifier.padding(top = 10.dp),
                         ) {
                             ElevatedCard(
-                                onClick = {},
+                                // Tapping the card — anywhere except its own buttons and its
+                                // seekable lines — brings the lyrics up from the bottom: this card
+                                // is the way IN to them, and it opened nothing at all before.
+                                onClick = { actions.onShowFullscreenLyrics() },
                                 shape = RoundedCornerShape(8.dp),
                                 colors =
                                     CardDefaults.elevatedCardColors().copy(
