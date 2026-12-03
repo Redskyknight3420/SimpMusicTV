@@ -73,6 +73,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -148,6 +149,20 @@ private const val SPLASH_MIN_MS = 700L
 private const val SPLASH_MAX_MS = 6_000L
 private const val SPLASH_POLL_MS = 120L
 private const val SPLASH_FADE_MS = 420
+
+/**
+ * The first WebView under [view], or null. The sign-in page is an Android View living inside the
+ * Compose tree, and that View is what has to take the system focus for the remote to reach it.
+ */
+private fun findWebView(view: android.view.View): android.webkit.WebView? {
+    if (view is android.webkit.WebView) return view
+    if (view is android.view.ViewGroup) {
+        for (index in 0 until view.childCount) {
+            findWebView(view.getChildAt(index))?.let { return it }
+        }
+    }
+    return null
+}
 
 private enum class TvSection {
     Home,
@@ -239,6 +254,17 @@ fun TvApp(viewModel: SharedViewModel) {
         }
     }
 
+    // Leaving the sign-in page, by its Back or by a finished sign-in: the shell is drawn again, so
+    // it takes the focus back — and Home reads the account it just stored, by itself.
+    val closeLogin: () -> Unit = {
+        showLogin = false
+        focusTick++
+        scope.launch {
+            delay(40)
+            runCatching { menuFocus.requestFocus() }
+        }
+    }
+
     val playTrack: (Track) -> Unit = { track ->
         scope.launch {
             handler.reset()
@@ -313,6 +339,11 @@ fun TvApp(viewModel: SharedViewModel) {
             ),
     ) {
         Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
+        // Nothing of the shell is drawn while the sign-in page is open. That page is an Android
+        // View, which is not part of Compose focus: with the shell composed behind it, the D-pad
+        // kept the Home page and every press moved THAT, while the page on screen could not be
+        // reached at all.
+        if (!showLogin) {
             when (section) {
                 TvSection.Home ->
                     TvHomeScreen(
@@ -433,22 +464,16 @@ fun TvApp(viewModel: SharedViewModel) {
                     onLogIn = { answerAccount(true) },
                 )
             }
+        }
 
-            // Signing in: YouTube's own page, in the app's WebView — the same login the phone app
-            // has. What this opened before was the camera pairing, and a TV has no camera: it asked
-            // for a QR code to scan that could never appear on screen.
-            if (showLogin) {
-                TvYouTubeLoginPanel(
-                    onDone = {
-                        showLogin = false
-                        focusTick++
-                    },
-                    onCancel = {
-                        showLogin = false
-                        focusTick++
-                    },
-                )
-            }
+        // The sign-in page itself, drawn only when the shell above is not: it is the whole screen
+        // while it is open, and its Back leaves it — nothing else on it can be navigated away.
+        if (showLogin) {
+            TvYouTubeLoginPanel(
+                onDone = { closeLogin() },
+                onCancel = { closeLogin() },
+            )
+        }
 
             // The splash, last of all: nothing the shell drew — the greeting and the login page
             // included — may show through it while the app is still starting. It fades rather than
@@ -839,6 +864,21 @@ private fun TvYouTubeLoginPanel(
     val scope = rememberCoroutineScope()
     val state = rememberWebViewState()
     var failed by remember { mutableStateOf(false) }
+
+    // The page is an Android WebView, and Compose focus cannot reach it: with the shell not composed
+    // there is nothing else focusable, and Android still needs to be told to hand the focus over —
+    // a WebView that never takes it answers no button on the remote, which reads as a dead page.
+    val hostView = LocalView.current
+    LaunchedEffect(Unit) {
+        repeat(12) {
+            val web = findWebView(hostView.rootView)
+            if (web != null) {
+                web.requestFocus()
+                if (web.hasFocus()) return@LaunchedEffect
+            }
+            delay(100)
+        }
+    }
 
     // The WebView takes every key while it is on screen, so a remote has no button of ours to reach:
     // Back is the way out of a page that cannot be signed in on this TV.
@@ -1557,13 +1597,35 @@ private fun TvPlaylistScreen(
                     fontSize = 15.sp,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-                Button(
-                    onClick = {
-                        if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, continuation)
-                    },
-                    modifier = Modifier.padding(top = 16.dp).focusRequester(playAllFocus),
+                // Play all and Shuffle side by side: the same queue either way, and the second one
+                // is the first one in a random order — the playlist had only the one button, so a
+                // shuffled play meant pressing Play all and then finding the shuffle control in the
+                // player.
+                Row(
+                    Modifier.padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Play all")
+                    Button(
+                        onClick = {
+                            if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, continuation)
+                        },
+                        modifier = Modifier.focusRequester(playAllFocus),
+                    ) {
+                        Text("Play all")
+                    }
+                    Button(
+                        onClick = {
+                            if (tracks.isNotEmpty()) onPlayTracks(tracks.shuffled(), 0, continuation)
+                        },
+                    ) {
+                        Icon(
+                            SimpIcons.Shuffle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text("Shuffle", modifier = Modifier.padding(start = 8.dp))
+                    }
                 }
             }
         }
@@ -1632,9 +1694,13 @@ private fun TvNowPlayingScreen(
     // player would leave the user on the page behind it, which is where they did not ask to go.
     // Registered after the two above, so it is the one a Back press meets first.
     BackHandler(enabled = blackout) { onToggleBlackout() }
+    val seekFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(160)
-        runCatching { playerFocus.requestFocus() }
+        // The BAR takes the focus, not the play button: Left and Right on it are the ten-second
+        // jumps, and until it was the element the screen opened on, the D-pad had to find it first —
+        // which it never did, so the jumps could not be used at all. Play/pause is one press down.
+        runCatching { seekFocus.requestFocus() }
     }
 
     Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
@@ -1717,7 +1783,7 @@ private fun TvNowPlayingScreen(
                 current = current,
                 total = total,
                 onSeek = onSeek,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(seekFocus),
             )
             Row(
                 Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -2003,38 +2069,66 @@ private fun TvSeekBar(
     var focused by remember { mutableStateOf(false) }
     val fraction =
         if (total > 0L) (current.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-    Box(
-        modifier
-            .height(30.dp)
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) {
-                    false
-                } else {
-                    when (event.key) {
-                        Key.DirectionLeft -> {
-                            onSeek((current - SEEK_STEP_MS).coerceAtLeast(0L))
-                            true
-                        }
-
-                        Key.DirectionRight -> {
-                            onSeek((current + SEEK_STEP_MS).coerceAtMost(total.coerceAtLeast(0L)))
-                            true
-                        }
-
-                        else -> false
-                    }
-                }
-            }.focusable(),
-        contentAlignment = Alignment.CenterStart,
-    ) {
+    // The caller's modifier goes on the FOCUSABLE node, not on this column: a FocusRequester put
+    // on a node that is not itself focusable never attaches, and requesting it silently does
+    // nothing — which is what made the ten-second jumps unreachable.
+    Column(Modifier.fillMaxWidth()) {
         Box(
-            Modifier
-                .fillMaxWidth()
-                .height(if (focused) 5.dp else 3.dp)
-                .background(if (focused) Color.White.copy(alpha = 0.35f) else SpotifyLine),
+            modifier
+                .height(30.dp)
+                .onFocusChanged { focused = it.isFocused }
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) {
+                        false
+                    } else {
+                        when (event.key) {
+                            // Ten seconds either way, clamped to the track: a jump past the start
+                            // is the start, and past the end is left to the player's own end.
+                            Key.DirectionLeft -> {
+                                onSeek((current - SEEK_STEP_MS).coerceAtLeast(0L))
+                                true
+                            }
+
+                            Key.DirectionRight -> {
+                                onSeek((current + SEEK_STEP_MS).coerceAtMost(total.coerceAtLeast(0L)))
+                                true
+                            }
+
+                            else -> false
+                        }
+                    }
+                }.focusable(),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Color.White))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(if (focused) 6.dp else 3.dp)
+                    .background(if (focused) Color.White.copy(alpha = 0.35f) else SpotifyLine),
+            ) {
+                Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Color.White))
+            }
+        }
+        // What Left and Right do, under the bar — the height is reserved either way, so focusing
+        // the bar never shifts the page under it. The page had nothing that said a ten-second jump
+        // existed, and a control nobody is told about is a control nobody uses.
+        Row(
+            Modifier.fillMaxWidth().height(20.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (focused) "◀ 10 seconds" else "",
+                color = Color.White,
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
+            Text(
+                if (focused) "10 seconds ▶" else "",
+                color = Color.White,
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
         }
     }
 }
