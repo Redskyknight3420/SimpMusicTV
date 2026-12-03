@@ -458,7 +458,7 @@ fun TvApp(viewModel: SharedViewModel) {
                         // position in ms was read as "several thousand percent", jumped to the end
                         // of the track, and the player left it — which is the skip to the next
                         // song (or the restart) that the ten-second jump produced.
-                        val length = total.coerceAtLeast(1L)
+                        val length = timeline.total.coerceAtLeast(1L)
                         viewModel.onUIEvent(
                             UIEvent.UpdateProgress(position.coerceIn(0L, length) * 100f / length),
                         )
@@ -1987,10 +1987,10 @@ private fun TvNowPlayingScreen(
                     LyricsView(
                         lyricsData = lyricsData,
                         timeLine = timelineFlow,
-                        // Already a percentage: a line's position comes out of the renderer as
-                        // 0..100 of the track, which is exactly what UpdateProgress takes.
+                        // Back to milliseconds for this screen's seek: a line comes out of the
+                        // renderer as 0..100 of the track, and onSeek is what the page takes.
                         onLineClick = { fraction ->
-                            viewModel.onUIEvent(UIEvent.UpdateProgress(fraction))
+                            onSeek((fraction / 100f * total.toFloat()).toLong())
                         },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         showScrollShadows = false,
