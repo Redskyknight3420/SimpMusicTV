@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,11 +50,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
@@ -68,26 +77,38 @@ import com.maxrave.domain.data.model.browse.album.Track
 import com.maxrave.domain.data.model.home.Content
 import com.maxrave.domain.data.model.home.HomeItem
 import com.maxrave.domain.data.model.searchResult.songs.SongsResult
+import com.maxrave.domain.data.model.streams.TimeLine
 import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.domain.mediaservice.handler.PlayerEvent
 import com.maxrave.domain.mediaservice.handler.PlaylistType
 import com.maxrave.domain.mediaservice.handler.QueueData
+import com.maxrave.domain.repository.SongRepository
+import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.toTrack
+import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
 import com.maxrave.simpmusic.ui.icon.Favorite
+import com.maxrave.simpmusic.ui.icon.FavoriteBorder
 import com.maxrave.simpmusic.ui.icon.Home
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
+import com.maxrave.simpmusic.ui.icon.Lyrics
 import com.maxrave.simpmusic.ui.icon.Pause
 import com.maxrave.simpmusic.ui.icon.Person
 import com.maxrave.simpmusic.ui.icon.PlayArrow
 import com.maxrave.simpmusic.ui.icon.QueueMusic
+import com.maxrave.simpmusic.ui.icon.Repeat
 import com.maxrave.simpmusic.ui.icon.Search
+import com.maxrave.simpmusic.ui.icon.Shuffle
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.icon.SkipNext
 import com.maxrave.simpmusic.ui.icon.SkipPrevious
 import com.maxrave.simpmusic.viewModel.HomeViewModel
+import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
 import com.maxrave.simpmusic.viewModel.SearchViewModel
 import com.maxrave.simpmusic.viewModel.SharedViewModel
+import com.maxrave.simpmusic.viewModel.UIEvent
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
@@ -117,10 +138,13 @@ fun TvApp(viewModel: SharedViewModel) {
     var section by rememberSaveable { mutableStateOf(TvSection.Home) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
+    var playlistContent by remember { mutableStateOf<Content?>(null) }
 
     val nowPlaying by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
     val timeline by viewModel.timeline.collectAsStateWithLifecycle()
+    val screenData by viewModel.nowPlayingScreenData.collectAsStateWithLifecycle()
     val queueFlow = remember(viewModel) { viewModel.getQueueDataState() }
     val queue by queueFlow.collectAsStateWithLifecycle()
 
@@ -138,24 +162,51 @@ fun TvApp(viewModel: SharedViewModel) {
             )
             handler.loadMediaItem(track, Config.SONG_CLICK)
         }
+        showNowPlaying = true
     }
 
-    val playContent: (Content) -> Unit = { content ->
+    val openContent: (Content) -> Unit = { content ->
         if (content.videoId != null) {
             playTrack(content.toTrack())
         } else {
-            content.playEndpoint?.let { endpoint ->
-                viewModel.playFromEndpoint(endpoint, content.title)
-            }
+            playlistContent = content
         }
     }
+
+    val playPlaylist: (List<Track>, Int, String, String?, String?) -> Unit =
+        { tracks, index, title, playlistId, continuation ->
+            if (tracks.isNotEmpty() && index in tracks.indices) {
+                scope.launch {
+                    handler.reset()
+                    handler.setQueueData(
+                        QueueData.Data(
+                            listTracks = ArrayList(tracks),
+                            firstPlayedTrack = tracks[index],
+                            playlistId = playlistId,
+                            playlistName = title,
+                            playlistType = PlaylistType.PLAYLIST,
+                            continuation = continuation,
+                        ),
+                    )
+                    handler.loadMediaItem(tracks[index], Config.PLAYLIST_CLICK, index)
+                }
+                showNowPlaying = true
+            }
+        }
 
     val send: (PlayerEvent) -> Unit = { event ->
         scope.launch { handler.onPlayerEvent(event) }
     }
 
-    BackHandler(enabled = showNowPlaying) { showNowPlaying = false }
-    BackHandler(enabled = !showNowPlaying && section != TvSection.Home) {
+    BackHandler(enabled = showNowPlaying) {
+        showQueue = false
+        showLyrics = false
+        showNowPlaying = false
+    }
+    BackHandler(enabled = !showNowPlaying && playlistContent != null) {
+        playlistContent = null
+    }
+    BackHandler(enabled = !showNowPlaying && playlistContent == null && section != TvSection.Home) {
         section = TvSection.Home
     }
 
@@ -175,7 +226,7 @@ fun TvApp(viewModel: SharedViewModel) {
                 TvSection.Home ->
                     TvHomeScreen(
                         viewModel = homeViewModel,
-                        onPlayContent = playContent,
+                        onOpenContent = openContent,
                         onPlayAll = { item ->
                             item.playAllEndpoint?.let { endpoint ->
                                 viewModel.playFromEndpoint(endpoint, item.title)
@@ -192,11 +243,27 @@ fun TvApp(viewModel: SharedViewModel) {
                 TvSection.Library ->
                     TvLibraryScreen(
                         viewModel = homeViewModel,
-                        onPlayContent = playContent,
+                        onOpenContent = openContent,
                     )
             }
 
-            if (!showNowPlaying) {
+            playlistContent?.let { content ->
+                TvPlaylistScreen(
+                    content = content,
+                    onBack = { playlistContent = null },
+                    onPlayTracks = { tracks, index, continuation ->
+                        playPlaylist(
+                            tracks,
+                            index,
+                            content.title,
+                            content.playEndpoint?.playlistId,
+                            continuation,
+                        )
+                    },
+                )
+            }
+
+            if (!showNowPlaying && playlistContent == null) {
                 TvTopBar(
                     section = section,
                     nowTitle = nowPlaying?.mediaItem?.metadata?.title.orEmpty(),
@@ -215,15 +282,34 @@ fun TvApp(viewModel: SharedViewModel) {
                     artist = nowPlaying?.mediaItem?.metadata?.artist.orEmpty(),
                     artwork = nowPlaying?.mediaItem?.metadata?.artworkUri,
                     isPlaying = controls.isPlaying,
+                    isLiked = controls.isLiked,
+                    isShuffle = controls.isShuffle,
                     current = timeline.current,
                     total = timeline.total,
                     queue = queue?.data?.listTracks.orEmpty(),
+                    lyricsData = screenData.lyricsData,
+                    timelineFlow = viewModel.timeline,
                     showQueue = showQueue,
+                    showLyrics = showLyrics,
                     onBack = {
                         showQueue = false
+                        showLyrics = false
                         showNowPlaying = false
                     },
-                    onToggleQueue = { showQueue = !showQueue },
+                    onToggleQueue = {
+                        showQueue = !showQueue
+                        if (showQueue) showLyrics = false
+                    },
+                    onToggleLyrics = {
+                        showLyrics = !showLyrics
+                        if (showLyrics) showQueue = false
+                    },
+                    onToggleLike = { viewModel.onUIEvent(UIEvent.ToggleLike) },
+                    onShuffle = { viewModel.onUIEvent(UIEvent.Shuffle) },
+                    onRepeat = { viewModel.onUIEvent(UIEvent.Repeat) },
+                    onSeek = { position ->
+                        viewModel.onUIEvent(UIEvent.UpdateProgress(position.toFloat()))
+                    },
                     onPrevious = { send(PlayerEvent.Previous) },
                     onPlayPause = { send(PlayerEvent.PlayPause) },
                     onNext = { send(PlayerEvent.Next) },
@@ -408,11 +494,16 @@ private fun TvTopNavItem(
 @Composable
 private fun TvHomeScreen(
     viewModel: HomeViewModel,
-    onPlayContent: (Content) -> Unit,
+    onOpenContent: (Content) -> Unit,
     onPlayAll: (HomeItem) -> Unit,
 ) {
     val homeItems by viewModel.homeItemList.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
+    val heroFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(220)
+        runCatching { heroFocus.requestFocus() }
+    }
     val quick =
         homeItems
             .flatMap { it.contents.orEmpty() }
@@ -429,7 +520,8 @@ private fun TvHomeScreen(
             TvHero(
                 title = hero?.title.orEmpty(),
                 artwork = hero?.thumbnails?.lastOrNull()?.url,
-                onClick = { hero?.let(onPlayContent) },
+                modifier = Modifier.focusRequester(heroFocus),
+                onClick = { hero?.let(onOpenContent) },
             )
         }
         if (quick.isNotEmpty()) {
@@ -445,7 +537,7 @@ private fun TvHomeScreen(
                                     title = content.title,
                                     artwork = content.thumbnails.lastOrNull()?.url,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { onPlayContent(content) },
+                                    onClick = { onOpenContent(content) },
                                 )
                             }
                             repeat(4 - row.size) {
@@ -516,7 +608,7 @@ private fun TvHomeScreen(
                             TvSquareCard(
                                 title = content.title,
                                 artwork = content.thumbnails.lastOrNull()?.url,
-                                onClick = { onPlayContent(content) },
+                                onClick = { onOpenContent(content) },
                             )
                         }
                     }
@@ -531,10 +623,11 @@ private fun TvHero(
     title: String,
     artwork: String?,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier
+        modifier
             .fillMaxWidth()
             .height(300.dp)
             .background(SpotifyBackground)
@@ -692,7 +785,7 @@ private fun TvSquareCard(
 @Composable
 private fun TvLibraryScreen(
     viewModel: HomeViewModel,
-    onPlayContent: (Content) -> Unit,
+    onOpenContent: (Content) -> Unit,
 ) {
     val homeItems by viewModel.homeItemList.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
@@ -739,7 +832,7 @@ private fun TvLibraryScreen(
                         TvLibraryCard(
                             title = content.title,
                             artwork = content.thumbnails.lastOrNull()?.url,
-                            onClick = { onPlayContent(content) },
+                            onClick = { onOpenContent(content) },
                         )
                     }
                 }
@@ -935,23 +1028,147 @@ private fun TvTrackRow(
 }
 
 @Composable
+private fun TvPlaylistScreen(
+    content: Content,
+    onBack: () -> Unit,
+    onPlayTracks: (List<Track>, Int, String?) -> Unit,
+) {
+    val songRepository: SongRepository = koinInject()
+    var tracks by remember(content) { mutableStateOf<List<Track>>(emptyList()) }
+    var continuation by remember(content) { mutableStateOf<String?>(null) }
+    var loading by remember(content) { mutableStateOf(true) }
+
+    LaunchedEffect(content) {
+        val endpoint = content.playEndpoint
+        if (endpoint == null) {
+            loading = false
+            return@LaunchedEffect
+        }
+        songRepository.getRadioFromEndpoint(endpoint).collect { result ->
+            when (result) {
+                is Resource.Success -> {
+                    tracks = result.data?.first.orEmpty()
+                    continuation = result.data?.second
+                    loading = false
+                }
+
+                is Resource.Error -> {
+                    loading = false
+                }
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(SpotifyBlack)
+            .padding(horizontal = 40.dp, vertical = 24.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TvControlButton(onClick = onBack) {
+                Icon(SimpIcons.ArrowBackIosNew, contentDescription = "Back")
+            }
+            Text("Playlist", color = SpotifySubtext, fontSize = 18.sp)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 22.dp),
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            AsyncImage(
+                model = content.thumbnails.lastOrNull()?.url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(180.dp).clip(RoundedCornerShape(4.dp)),
+            )
+            Column(Modifier.padding(bottom = 8.dp)) {
+                Text(
+                    content.title,
+                    color = Color.White,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (loading) "Loading songs…" else "${tracks.size} songs",
+                    color = SpotifySubtext,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Button(
+                    onClick = {
+                        if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, continuation)
+                    },
+                    modifier = Modifier.padding(top = 16.dp),
+                ) {
+                    Text("Play all")
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        when {
+            loading ->
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SpotifyGreen)
+                }
+
+            tracks.isEmpty() ->
+                Text("This playlist has no songs to show", color = SpotifySubtext, fontSize = 18.sp)
+
+            else ->
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    itemsIndexed(tracks) { index, track ->
+                        TvTrackRow(
+                            title = track.title,
+                            artist = track.artists?.joinToString { it.name }.orEmpty(),
+                            artwork = track.thumbnails?.lastOrNull()?.url,
+                            onClick = { onPlayTracks(tracks, index, continuation) },
+                        )
+                    }
+                }
+        }
+    }
+}
+
+@Composable
 private fun TvNowPlayingScreen(
     title: String,
     artist: String,
     artwork: Any?,
     isPlaying: Boolean,
+    isLiked: Boolean,
+    isShuffle: Boolean,
     current: Long,
     total: Long,
     queue: List<Track>,
+    lyricsData: NowPlayingScreenData.LyricsData?,
+    timelineFlow: StateFlow<TimeLine>,
     showQueue: Boolean,
+    showLyrics: Boolean,
     onBack: () -> Unit,
     onToggleQueue: () -> Unit,
+    onToggleLyrics: () -> Unit,
+    onToggleLike: () -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onSeek: (Long) -> Unit,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onQueueItem: (Int) -> Unit,
 ) {
     BackHandler(enabled = showQueue) { onToggleQueue() }
+    BackHandler(enabled = showLyrics) { onToggleLyrics() }
 
     Row(Modifier.fillMaxSize().background(SpotifyBlack)) {
         Column(
@@ -1009,7 +1226,12 @@ private fun TvNowPlayingScreen(
                 }
             }
             Spacer(Modifier.height(22.dp))
-            TvProgress(current = current, total = total, modifier = Modifier.fillMaxWidth().height(3.dp))
+            TvSeekBar(
+                current = current,
+                total = total,
+                onSeek = onSeek,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Row(
                 Modifier.fillMaxWidth().padding(top = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1022,8 +1244,11 @@ private fun TvNowPlayingScreen(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TvControlButton(onClick = {}) {
-                    Icon(SimpIcons.Favorite, contentDescription = "Liked")
+                TvControlButton(onClick = onToggleLike) {
+                    Icon(
+                        if (isLiked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
+                        contentDescription = "Like",
+                    )
                 }
                 Spacer(Modifier.weight(1f))
                 Row(
@@ -1033,9 +1258,16 @@ private fun TvNowPlayingScreen(
                         .background(Color(0xFF1A1A1A))
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TvControlButton(onClick = onPrevious, size = 44.dp) {
+                    TvControlButton(onClick = onShuffle, size = 42.dp) {
+                        Icon(
+                            SimpIcons.Shuffle,
+                            contentDescription = "Shuffle",
+                            tint = if (isShuffle) SpotifyGreen else Color.White,
+                        )
+                    }
+                    TvControlButton(onClick = onPrevious, size = 42.dp) {
                         Icon(SimpIcons.SkipPrevious, contentDescription = "Previous")
                     }
                     Box(
@@ -1052,44 +1284,67 @@ private fun TvNowPlayingScreen(
                             tint = Color.Black,
                         )
                     }
-                    TvControlButton(onClick = onNext, size = 44.dp) {
+                    TvControlButton(onClick = onNext, size = 42.dp) {
                         Icon(SimpIcons.SkipNext, contentDescription = "Next")
+                    }
+                    TvControlButton(onClick = onRepeat, size = 42.dp) {
+                        Icon(SimpIcons.Repeat, contentDescription = "Repeat")
                     }
                 }
                 Spacer(Modifier.weight(1f))
                 TvControlButton(onClick = onToggleQueue) {
                     Icon(SimpIcons.QueueMusic, contentDescription = "Queue")
                 }
+                TvControlButton(onClick = onToggleLyrics) {
+                    Icon(SimpIcons.Lyrics, contentDescription = "Lyrics")
+                }
             }
             Spacer(Modifier.weight(1f))
         }
 
-        if (showQueue) {
+        if (showQueue || showLyrics) {
             Column(
                 Modifier
-                    .width(360.dp)
+                    .width(380.dp)
                     .fillMaxHeight()
                     .background(SpotifyBackground)
                     .padding(20.dp),
             ) {
-                Text("Next in queue", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                if (queue.isEmpty()) {
-                    Text("Your queue is empty", color = SpotifySubtext, fontSize = 16.sp)
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        itemsIndexed(queue) { index, track ->
-                            TvQueueRow(
-                                title = track.title,
-                                artist = track.artists?.joinToString { it.name }.orEmpty(),
-                                artwork = track.thumbnails?.lastOrNull()?.url,
-                                onClick = { onQueueItem(index) },
-                            )
+                if (showQueue) {
+                    Text("Next in queue", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    if (queue.isEmpty()) {
+                        Text("Your queue is empty", color = SpotifySubtext, fontSize = 16.sp)
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            itemsIndexed(queue) { index, track ->
+                                TvQueueRow(
+                                    title = track.title,
+                                    artist = track.artists?.joinToString { it.name }.orEmpty(),
+                                    artwork = track.thumbnails?.lastOrNull()?.url,
+                                    onClick = { onQueueItem(index) },
+                                )
+                            }
                         }
+                    }
+                } else {
+                    Text("Lyrics", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    if (lyricsData == null) {
+                        Text("No lyrics for this song", color = SpotifySubtext, fontSize = 16.sp)
+                    } else {
+                        LyricsView(
+                            lyricsData = lyricsData,
+                            timeLine = timelineFlow,
+                            onLineClick = { position -> onSeek(position.toLong()) },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            showScrollShadows = false,
+                            backgroundColor = SpotifyBackground,
+                        )
                     }
                 }
             }
@@ -1167,6 +1422,54 @@ private fun TvControlButton(
         }
     }
 }
+
+@Composable
+private fun TvSeekBar(
+    current: Long,
+    total: Long,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val fraction =
+        if (total > 0L) (current.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+    Box(
+        modifier
+            .height(30.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) {
+                    false
+                } else {
+                    when (event.key) {
+                        Key.DirectionLeft -> {
+                            onSeek((current - SEEK_STEP_MS).coerceAtLeast(0L))
+                            true
+                        }
+
+                        Key.DirectionRight -> {
+                            onSeek((current + SEEK_STEP_MS).coerceAtMost(total.coerceAtLeast(0L)))
+                            true
+                        }
+
+                        else -> false
+                    }
+                }
+            }.focusable(),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(if (focused) 5.dp else 3.dp)
+                .background(if (focused) Color.White.copy(alpha = 0.35f) else SpotifyLine),
+        ) {
+            Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Color.White))
+        }
+    }
+}
+
+private const val SEEK_STEP_MS = 10_000L
 
 @Composable
 private fun TvProgress(
