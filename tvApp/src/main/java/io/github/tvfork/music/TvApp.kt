@@ -54,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -140,6 +141,14 @@ private val SpotifySubtext = Color(0xFFB3B3B3)
 private val SpotifyLine = Color(0xFF4D4D4D)
 private val CoverShape = RoundedCornerShape(8.dp)
 
+// The splash: held at least this long so it never flashes for a fraction of a second, and never
+// longer than the cap — a Home that never answers must not leave the logo on screen forever. Both
+// are short: the page under it is drawn the moment Home's first response lands.
+private const val SPLASH_MIN_MS = 700L
+private const val SPLASH_MAX_MS = 6_000L
+private const val SPLASH_POLL_MS = 120L
+private const val SPLASH_FADE_MS = 420
+
 private enum class TvSection {
     Home,
     Search,
@@ -185,6 +194,26 @@ fun TvApp(viewModel: SharedViewModel) {
     // Bumped whenever a page that had the focus closes, so the screen behind takes it back: focus
     // held by a card that is gone leaves the D-pad with nowhere to go, and Home looks frozen.
     var focusTick by remember { mutableStateOf(0) }
+
+    // The splash. Home's first response is what it waits for — that is the black screen the TV
+    // showed at launch, now with the app's mark and a spinner on it.
+    val splashLoading by homeViewModel.loading.collectAsStateWithLifecycle()
+    val splashHomeItems by homeViewModel.homeItemList.collectAsStateWithLifecycle()
+    var splashDone by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(SPLASH_MIN_MS)
+        var waited = SPLASH_MIN_MS
+        while (waited < SPLASH_MAX_MS && splashHomeItems.isEmpty() && splashLoading) {
+            delay(SPLASH_POLL_MS)
+            waited += SPLASH_POLL_MS
+        }
+        splashDone = true
+    }
+    val splashAlpha by animateFloatAsState(
+        targetValue = if (splashDone) 0f else 1f,
+        animationSpec = tween(SPLASH_FADE_MS),
+        label = "splashAlpha",
+    )
 
     LaunchedEffect(dataStoreManager) {
         // Asked once. The flag is written the moment a choice is made, so a TV that was already
@@ -260,7 +289,7 @@ fun TvApp(viewModel: SharedViewModel) {
         scope.launch { handler.onPlayerEvent(event) }
     }
 
-    BackHandler(enabled = showNowPlaying) {
+    BackHandler(enabled = showNowPlaying && !blackout) {
         showQueue = false
         showLyrics = false
         showNowPlaying = false
@@ -420,6 +449,76 @@ fun TvApp(viewModel: SharedViewModel) {
                     },
                 )
             }
+
+            // The splash, last of all: nothing the shell drew — the greeting and the login page
+            // included — may show through it while the app is still starting. It fades rather than
+            // cutting, so the page underneath is already drawn when the light comes up.
+            if (splashAlpha > 0.001f) {
+                TvSplashScreen(
+                    Modifier.graphicsLayer { alpha = splashAlpha },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * What the TV shows while the app is starting, in place of the black screen it used to: the app's
+ * mark on a green plate, the name, and a spinner that says the wait is the app's and not the box's.
+ *
+ * Drawn rather than loaded from a file: one screen, one frame, and nothing to decode at the exact
+ * moment everything else is decoding.
+ */
+@Composable
+private fun TvSplashScreen(modifier: Modifier = Modifier) {
+    Box(
+        modifier.fillMaxSize().background(SpotifyBlack),
+        contentAlignment = Alignment.Center,
+    ) {
+        // A soft green bloom behind the mark, so the first screen has a light in it instead of
+        // being the same flat black the app used to open on.
+        Box(
+            Modifier
+                .size(620.dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(SpotifyGreen.copy(alpha = 0.20f), Color.Transparent),
+                    ),
+                ),
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier
+                    .size(132.dp)
+                    .clip(RoundedCornerShape(30.dp))
+                    .background(SpotifyGreen),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    SimpIcons.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.Black,
+                    modifier = Modifier.size(72.dp),
+                )
+            }
+            Text(
+                "SimpMusic",
+                color = Color.White,
+                fontSize = 42.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 24.dp),
+            )
+            Text(
+                "Your music, on the big screen",
+                color = SpotifySubtext,
+                fontSize = 17.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            CircularProgressIndicator(
+                color = SpotifyGreen,
+                strokeWidth = 3.dp,
+                modifier = Modifier.padding(top = 30.dp).size(30.dp),
+            )
         }
     }
 }
@@ -455,8 +554,11 @@ private fun TvTopBar(
                 modifier = Modifier.align(Alignment.CenterStart),
             )
         }
+        // NOT a focusGroup: a group swallows the arrows at its edge, so Down from the top bar
+        // stayed inside the bar and the content below could never be reached again once the user
+        // scrolled up to it. The items still move between each other by plain 2D navigation.
         Row(
-            Modifier.align(Alignment.Center).focusGroup(),
+            Modifier.align(Alignment.Center),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1526,6 +1628,10 @@ private fun TvNowPlayingScreen(
 ) {
     BackHandler(enabled = showQueue) { onToggleQueue() }
     BackHandler(enabled = showLyrics) { onToggleLyrics() }
+    // While the page is black, Back only brings the light back: a night screen that closed the
+    // player would leave the user on the page behind it, which is where they did not ask to go.
+    // Registered after the two above, so it is the one a Back press meets first.
+    BackHandler(enabled = blackout) { onToggleBlackout() }
     LaunchedEffect(Unit) {
         delay(160)
         runCatching { playerFocus.requestFocus() }
@@ -1778,11 +1884,17 @@ private fun TvNowPlayingScreen(
         //
         // ANY key down turns it off, not just OK and Back: a remote's first press is whatever
         // button the hand lands on, and a night screen that only answered one of them read as dead.
-        // The key is consumed, so the press that wakes the page does not also act on it.
+        //
+        // Turned off on the NEXT FRAME, never inside the key event: losing the overlay mid-event
+        // hands the focus to whatever is behind, and Compose re-dispatches the very same press to it
+        // — the button that woke the page then also pressed it, and the page left under the user.
+        // Consuming it and waiting a frame means the press that wakes the page does nothing else,
+        // and only Back ever leaves the page.
         //
         // Focused, not clickable: on a remote the press IS the key event, and a clickable overlay
         // would see the same OK as a click as well and toggle twice — in and out at once.
         if (blackout) {
+            val wakeScope = rememberCoroutineScope()
             val exitFocus = remember { FocusRequester() }
             LaunchedEffect(Unit) { runCatching { exitFocus.requestFocus() } }
             Box(
@@ -1792,7 +1904,14 @@ private fun TvNowPlayingScreen(
                     .focusRequester(exitFocus)
                     .onKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown) {
-                            onToggleBlackout()
+                            wakeScope.launch {
+                                withFrameNanos { }
+                                onToggleBlackout()
+                                // The overlay leaves with the focus: give it back to the play
+                                // button, or the page returns with a D-pad that does nothing.
+                                delay(60)
+                                runCatching { playerFocus.requestFocus() }
+                            }
                             true
                         } else {
                             false
