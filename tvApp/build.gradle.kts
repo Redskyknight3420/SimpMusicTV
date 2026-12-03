@@ -1,4 +1,3 @@
-import com.codingfeline.buildkonfig.compiler.FieldSpec.Type.STRING
 import java.util.Properties
 
 val isFullBuild: Boolean =
@@ -14,10 +13,11 @@ val localProperties =
         if (file.exists()) file.inputStream().use { load(it) }
     }
 
+fun buildSecret(name: String): String = "\"${localProperties.getProperty(name).orEmpty()}\""
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
-    alias(libs.plugins.build.config)
 }
 
 android {
@@ -36,6 +36,13 @@ android {
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         }
+
+        // The full build carries its own keys, as the phone app does; FOSS carries none and the
+        // corresponding settings hide themselves. TV must not ship upstream's keys.
+        buildConfigField("String", "sentryDsn", if (isFullBuild) buildSecret("SENTRY_DSN") else "\"\"")
+        buildConfigField("String", "lastfmApiKey", if (isFullBuild) buildSecret("LASTFM_API_KEY") else "\"\"")
+        buildConfigField("String", "lastfmSecret", if (isFullBuild) buildSecret("LASTFM_SECRET") else "\"\"")
+        buildConfigField("String", "discordClientId", if (isFullBuild) buildSecret("DISCORD_CLIENT_ID") else "\"\"")
     }
 
     buildTypes {
@@ -79,20 +86,6 @@ android {
             excludes += "META-INF/*.md"
             excludes += "com/atilika/kuromoji/ipadic/*.bin"
         }
-    }
-}
-
-buildkonfig {
-    packageName = "io.github.tvfork.music"
-    exposeObjectWithName = "BuildKonfig"
-    defaultConfigs {
-        // The full build carries its own keys, as the phone app does; FOSS carries none and the
-        // corresponding settings hide themselves. TV must not ship upstream's keys.
-        val full = isFullBuild
-        buildConfigField(STRING, "sentryDsn", if (full) localProperties.getProperty("SENTRY_DSN") ?: "" else "")
-        buildConfigField(STRING, "lastfmApiKey", if (full) localProperties.getProperty("LASTFM_API_KEY") ?: "" else "")
-        buildConfigField(STRING, "lastfmSecret", if (full) localProperties.getProperty("LASTFM_SECRET") ?: "" else "")
-        buildConfigField(STRING, "discordClientId", if (full) localProperties.getProperty("DISCORD_CLIENT_ID") ?: "" else "")
     }
 }
 
