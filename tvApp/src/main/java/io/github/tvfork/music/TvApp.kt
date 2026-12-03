@@ -103,11 +103,13 @@ import com.maxrave.simpmusic.expect.ui.PlatformWebView
 import com.maxrave.simpmusic.expect.ui.createWebViewCookieManager
 import com.maxrave.simpmusic.expect.ui.rememberWebViewState
 import com.maxrave.simpmusic.ui.component.LyricsView
+import com.maxrave.simpmusic.ui.icon.Add
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
 import com.maxrave.simpmusic.ui.icon.DarkMode
 import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
 import com.maxrave.simpmusic.ui.icon.Home
+import com.maxrave.simpmusic.ui.icon.Info
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
 import com.maxrave.simpmusic.ui.icon.Logout
 import com.maxrave.simpmusic.ui.icon.Lyrics
@@ -186,6 +188,9 @@ private enum class TvSection {
 fun TvApp(viewModel: SharedViewModel) {
     val handler: MediaPlayerHandler = koinInject()
     val homeViewModel: HomeViewModel = koinViewModel()
+    // The settings of the app itself: the sign-out is this one's, the same call the phone's account
+    // sheet makes, so signing out here leaves exactly the state signing out there does.
+    val settingsViewModel: SettingsViewModel = koinViewModel()
     val searchViewModel: SearchViewModel = koinInject()
     val scope = rememberCoroutineScope()
 
@@ -424,7 +429,7 @@ fun TvApp(viewModel: SharedViewModel) {
                             accountPageFirstRun = false
                             showAccountPage = true
                         },
-                        onLogOut = { viewModel.logOutAllYouTube() },
+                        onLogOut = { settingsViewModel.logOutAllYouTube() },
                     )
             }
 
