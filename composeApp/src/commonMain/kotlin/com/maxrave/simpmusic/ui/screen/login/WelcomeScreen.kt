@@ -43,7 +43,7 @@ import org.koin.compose.koinInject
 import simpmusic.composeapp.generated.resources.Res
 import simpmusic.composeapp.generated.resources.choose_a_profile
 import simpmusic.composeapp.generated.resources.continue_as_guest
-import simpmusic.composeapp.generated.resources.log_in_to_youtube
+import simpmusic.composeapp.generated.resources.log_in_to_YouTube
 import simpmusic.composeapp.generated.resources.signed_in
 import simpmusic.composeapp.generated.resources.who_is_listening
 
@@ -182,7 +182,7 @@ fun WelcomeScreen(
                 onClick = { answer(onLogIn) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(stringResource(Res.string.log_in_to_youtube))
+                Text(stringResource(Res.string.log_in_to_YouTube))
             }
             Spacer(Modifier.height(4.dp))
             TextButton(
