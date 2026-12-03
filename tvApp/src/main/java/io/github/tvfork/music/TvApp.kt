@@ -1,7 +1,13 @@
 package io.github.tvfork.music
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -83,11 +90,15 @@ import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.domain.mediaservice.handler.PlayerEvent
 import com.maxrave.domain.mediaservice.handler.PlaylistType
 import com.maxrave.domain.mediaservice.handler.QueueData
+import com.maxrave.domain.manager.DataStoreManager
+import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
 import com.maxrave.domain.repository.SongRepository
 import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.toTrack
+import com.maxrave.simpmusic.expect.ui.LoginSyncDialog
 import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
+import com.maxrave.simpmusic.ui.icon.DarkMode
 import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
 import com.maxrave.simpmusic.ui.icon.Home
@@ -108,7 +119,10 @@ import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
 import com.maxrave.simpmusic.viewModel.SearchViewModel
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import com.maxrave.simpmusic.viewModel.UIEvent
+import com.maxrave.simpmusic.ui.screen.login.WELCOME_ACCOUNT_NAME_KEY
+import com.maxrave.simpmusic.ui.screen.login.WELCOME_SEEN_KEY
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -150,6 +164,37 @@ fun TvApp(viewModel: SharedViewModel) {
     val queue by queueFlow.collectAsStateWithLifecycle()
     val menuFocus = remember { FocusRequester() }
     val playerFocus = remember { FocusRequester() }
+
+    // The account last used, blank for a guest: the same value the phone app's Home header reads,
+    // so the two cannot disagree about who is listening.
+    val dataStoreManager: DataStoreManager = koinInject()
+    val accountName by dataStoreManager
+        .getString(WELCOME_ACCOUNT_NAME_KEY)
+        .collectAsStateWithLifecycle(initialValue = "")
+
+    // "Who's listening?" on a first launch, and the account page the profile pill opens later.
+    var showAccountPage by rememberSaveable { mutableStateOf(false) }
+    var accountPageFirstRun by rememberSaveable { mutableStateOf(false) }
+    // Pairing: the app's own "sign in from another device" scan.
+    var showLoginSync by rememberSaveable { mutableStateOf(false) }
+    // Blackout: the page goes black and the player is left running.
+    var blackout by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(dataStoreManager) {
+        // Asked once. The flag is written the moment a choice is made, so a TV that was already
+        // answered goes straight to Home — and one that never was is asked every launch until then.
+        if (dataStoreManager.getString(WELCOME_SEEN_KEY).first() != TRUE) {
+            accountPageFirstRun = true
+            showAccountPage = true
+        }
+    }
+
+    val answerAccount: (openLogin: Boolean) -> Unit = { openLogin ->
+        scope.launch { dataStoreManager.putString(WELCOME_SEEN_KEY, TRUE) }
+        showAccountPage = false
+        accountPageFirstRun = false
+        if (openLogin) showLoginSync = true
+    }
 
     val playTrack: (Track) -> Unit = { track ->
         scope.launch {
@@ -280,6 +325,11 @@ fun TvApp(viewModel: SharedViewModel) {
                         playlistContent = null
                         section = it
                     },
+                    accountName = accountName.orEmpty(),
+                    onOpenAccount = {
+                        accountPageFirstRun = false
+                        showAccountPage = true
+                    },
                     onOpenNowPlaying = { showNowPlaying = true },
                 )
             }
@@ -323,7 +373,28 @@ fun TvApp(viewModel: SharedViewModel) {
                     onPlayPause = { send(PlayerEvent.PlayPause) },
                     onNext = { send(PlayerEvent.Next) },
                     onQueueItem = { index -> handler.playMediaItemInMediaSource(index) },
+                    blackout = blackout,
+                    onToggleBlackout = { blackout = !blackout },
                 )
+            }
+
+            // The profile page, over everything it greets. Declared last so nothing the shell drew
+            // can end up on top of it — the page is a wall of its own, not a panel of the section
+            // that happened to be open when the TV started.
+            if (showAccountPage) {
+                TvAccountPage(
+                    accountName = accountName.orEmpty(),
+                    firstRun = accountPageFirstRun,
+                    onContinue = { answerAccount(false) },
+                    onLogIn = { answerAccount(true) },
+                )
+            }
+
+            // Signing in: the app's own pairing flow, which takes the account from another device.
+            // The TV has no keyboard to type a YouTube password with, and a code of its own would be
+            // a sign-in that does not exist yet — this is the flow the app already has.
+            if (showLoginSync) {
+                LoginSyncDialog(onDismiss = { showLoginSync = false })
             }
         }
     }
@@ -338,7 +409,9 @@ private fun TvTopBar(
     nowArtwork: Any?,
     hasNowPlaying: Boolean,
     isPlaying: Boolean,
+    accountName: String,
     onSelect: (TvSection) -> Unit,
+    onOpenAccount: () -> Unit,
     onOpenNowPlaying: () -> Unit,
 ) {
     Box(
@@ -383,7 +456,11 @@ private fun TvTopBar(
                 onClick = { onSelect(TvSection.Library) },
             )
         }
-        TvProfilePill(Modifier.align(Alignment.CenterEnd))
+        TvProfilePill(
+            accountName = accountName,
+            onClick = onOpenAccount,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 
@@ -444,13 +521,27 @@ private fun TvNowPlayingPill(
 }
 
 @Composable
-private fun TvProfilePill(modifier: Modifier = Modifier) {
+private fun TvProfilePill(
+    accountName: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val signedIn = accountName.isNotBlank()
+    // Focusable: on a remote this pill IS the way to the account page, and a row that only draws —
+    // which is all this was — can be seen but never reached.
     Row(
         modifier
             .width(190.dp)
             .height(44.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(Color.White.copy(alpha = 0.10f))
+            .background(Color.White.copy(alpha = if (focused) 0.16f else 0.10f))
+            .border(
+                if (focused) 2.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent,
+                RoundedCornerShape(8.dp),
+            ).onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -459,9 +550,148 @@ private fun TvProfilePill(modifier: Modifier = Modifier) {
             Modifier.size(30.dp).clip(CircleShape).background(SpotifySurfaceHover),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(SimpIcons.Person, contentDescription = null, tint = SpotifySubtext, modifier = Modifier.size(18.dp))
+            Icon(
+                SimpIcons.Person,
+                contentDescription = null,
+                tint = if (signedIn) SpotifyGreen else SpotifySubtext,
+                modifier = Modifier.size(18.dp),
+            )
         }
-        Text("Welcome Guest", color = Color.White, fontSize = 14.sp, maxLines = 1)
+        Text(
+            if (signedIn) accountName else "Welcome Guest",
+            color = Color.White,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+}
+
+/**
+ * "Who's listening?" — the page the TV opens on, and the account page its profile pill opens
+ * later. [firstRun] is the only difference between the two: the greeting, and the sentence under it.
+ *
+ * Every action is a focusable card, because a remote has no cursor: the first one takes focus as the
+ * page appears, and the D-pad moves between them.
+ *
+ * The profile at the top is the way to carry on WITH an account; "Log in" (another device signs the
+ * TV in) and "Continue as a guest" are the two ways without one. The pages behind this one are still
+ * composed, so the card that had focus behind stays where it was — nothing here can lose it.
+ */
+@Composable
+private fun TvAccountPage(
+    accountName: String,
+    firstRun: Boolean,
+    onContinue: () -> Unit,
+    onLogIn: () -> Unit,
+) {
+    val continueFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        // After the section behind has asked for its own focus (220 ms in Home), so this page wins:
+        // a greeting that opened with the D-pad on the hero behind it would move the wrong page.
+        delay(400)
+        runCatching { continueFocus.requestFocus() }
+    }
+    Box(
+        Modifier.fillMaxSize().background(SpotifyBlack).padding(horizontal = 80.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                if (firstRun) "Who’s listening?" else "Account",
+                color = Color.White,
+                fontSize = 40.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                if (firstRun) {
+                    "Pick your account to carry on where you left off, or listen as a guest."
+                } else {
+                    "Listen as this account, sign in with another one, or carry on as a guest."
+                },
+                color = SpotifySubtext,
+                fontSize = 18.sp,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+            Spacer(Modifier.height(34.dp))
+            if (accountName.isNotBlank()) {
+                TvActionCard(
+                    title = accountName,
+                    subtitle = "Carry on as this account",
+                    modifier =
+                        Modifier
+                            .width(460.dp)
+                            .focusRequester(continueFocus),
+                    onClick = onContinue,
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+            TvActionCard(
+                title = "Log in to YouTube",
+                subtitle = "Another device signs this TV in",
+                modifier =
+                    Modifier
+                        .width(460.dp)
+                        .then(
+                            if (accountName.isBlank()) {
+                                Modifier.focusRequester(continueFocus)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                onClick = onLogIn,
+            )
+            Spacer(Modifier.height(14.dp))
+            TvActionCard(
+                title = "Continue as a guest",
+                subtitle = "Listen without an account",
+                modifier = Modifier.width(460.dp),
+                onClick = onContinue,
+            )
+        }
+    }
+}
+
+/** One action of [TvAccountPage]: two lines, a focus ring, and the D-pad's OK to press it. */
+@Composable
+private fun TvActionCard(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (focused) SpotifySurfaceHover else SpotifySurface)
+            .border(
+                if (focused) 2.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent,
+                shape,
+            ).onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 16.dp),
+    ) {
+        Text(
+            title,
+            color = Color.White,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            subtitle,
+            color = SpotifySubtext,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 2.dp),
+        )
     }
 }
 
@@ -1195,6 +1425,8 @@ private fun TvNowPlayingScreen(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onQueueItem: (Int) -> Unit,
+    blackout: Boolean,
+    onToggleBlackout: () -> Unit,
 ) {
     BackHandler(enabled = showQueue) { onToggleQueue() }
     BackHandler(enabled = showLyrics) { onToggleLyrics() }
@@ -1203,7 +1435,27 @@ private fun TvNowPlayingScreen(
         runCatching { playerFocus.requestFocus() }
     }
 
-    Row(Modifier.fillMaxSize().background(SpotifyBlack)) {
+    Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
+        // The sleeve itself, full bleed and blurred, under a dark veil: the page then shows the
+        // artwork THROUGH it instead of sitting on a flat black panel — the "liquid glass" backdrop.
+        // Oversized 1.15× because blur samples what is inside the node: an image exactly the page's
+        // size smears its own border inward and leaves a bright rim around the dark page.
+        AsyncImage(
+            model = artwork,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.15f
+                        scaleY = 1.15f
+                    }.blur(64.dp),
+        )
+        // The veil. Without it a bright sleeve turns the page into a light one, and the white title
+        // and controls on it stop reading — this keeps only a third of the artwork showing.
+        Box(Modifier.fillMaxSize().background(SpotifyBlack.copy(alpha = 0.72f)))
+    Row(Modifier.fillMaxSize()) {
         Column(
             Modifier
                 .weight(1f)
@@ -1333,56 +1585,126 @@ private fun TvNowPlayingScreen(
                 TvControlButton(onClick = onToggleLyrics) {
                     Icon(SimpIcons.Lyrics, contentDescription = "Lyrics")
                 }
+                // Blackout: the page goes black and the player is left running. Green while it is on,
+                // the same way a lit shuffle marks itself green beside it.
+                TvControlButton(onClick = onToggleBlackout) {
+                    Icon(
+                        SimpIcons.DarkMode,
+                        contentDescription = "Blackout",
+                        tint = if (blackout) SpotifyGreen else Color.White,
+                    )
+                }
             }
             Spacer(Modifier.weight(1f))
         }
 
-        if (showQueue || showLyrics) {
+        if (showQueue) {
             Column(
                 Modifier
                     .width(380.dp)
                     .fillMaxHeight()
-                    .background(SpotifyBackground)
+                    // Half-transparent, so the blurred sleeve still reads behind the queue: an
+                    // opaque panel would be a black bar down the side of a glass page.
+                    .background(SpotifyBlack.copy(alpha = 0.80f))
                     .padding(20.dp),
             ) {
-                if (showQueue) {
-                    Text("Next in queue", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(10.dp))
-                    if (queue.isEmpty()) {
-                        Text("Your queue is empty", color = SpotifySubtext, fontSize = 16.sp)
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            itemsIndexed(queue) { index, track ->
-                                TvQueueRow(
-                                    title = track.title,
-                                    artist = track.artists?.joinToString { it.name }.orEmpty(),
-                                    artwork = track.thumbnails?.lastOrNull()?.url,
-                                    onClick = { onQueueItem(index) },
-                                )
-                            }
-                        }
-                    }
+                Text("Next in queue", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                if (queue.isEmpty()) {
+                    Text("Your queue is empty", color = SpotifySubtext, fontSize = 16.sp)
                 } else {
-                    Text("Lyrics", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(10.dp))
-                    if (lyricsData == null) {
-                        Text("No lyrics for this song", color = SpotifySubtext, fontSize = 16.sp)
-                    } else {
-                        LyricsView(
-                            lyricsData = lyricsData,
-                            timeLine = timelineFlow,
-                            onLineClick = { position -> onSeek(position.toLong()) },
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            showScrollShadows = false,
-                            backgroundColor = SpotifyBackground,
-                        )
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        itemsIndexed(queue) { index, track ->
+                            TvQueueRow(
+                                title = track.title,
+                                artist = track.artists?.joinToString { it.name }.orEmpty(),
+                                artwork = track.thumbnails?.lastOrNull()?.url,
+                                onClick = { onQueueItem(index) },
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+
+        // Lyrics rise from the bottom edge as a panel of their own, over the page, instead of as a
+        // column at its right edge: the words are what the page is FOR while a song plays, and a
+        // panel that slides up is reachable without leaving the artwork and the controls.
+        AnimatedVisibility(
+            visible = showLyrics,
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            // Up from the bottom edge and back down to it: a fade in place reads as the page itself
+            // flickering, because nothing moves towards where the lyrics were opened from.
+            enter =
+                slideInVertically(animationSpec = tween(320)) { it } +
+                    fadeIn(tween(320)),
+            exit =
+                slideOutVertically(animationSpec = tween(240)) { it } +
+                    fadeOut(tween(240)),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.72f)
+                    // Rounded at the top only: the square edge of a panel that rises from the bottom
+                    // is off screen, and squaring the top would make it a card pasted on the page.
+                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                    .background(SpotifyBackground)
+                    .padding(horizontal = 48.dp, vertical = 18.dp),
+            ) {
+                Text("Lyrics", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                if (lyricsData == null) {
+                    Text("No lyrics for this song", color = SpotifySubtext, fontSize = 16.sp)
+                } else {
+                    // The same renderer as before, so every line still seeks on OK: only where the
+                    // lyrics sit has changed. Its own scroll follows the playhead at frame rate.
+                    LyricsView(
+                        lyricsData = lyricsData,
+                        timeLine = timelineFlow,
+                        onLineClick = { position -> onSeek(position.toLong()) },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        showScrollShadows = false,
+                        backgroundColor = SpotifyBackground,
+                    )
+                }
+            }
+        }
+
+        // Blackout: the whole page painted black while the player is left exactly as it was, so the
+        // music carries on and the screen stops being a light in a dark room. Declared last, so it
+        // covers the queue and the lyrics too; OK brings the page back.
+        //
+        // Focused, not clickable: on a remote the press IS the key event, and a clickable overlay
+        // would see the same OK as a click as well and toggle twice — in and out at once.
+        if (blackout) {
+            val exitFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { exitFocus.requestFocus() } }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .focusRequester(exitFocus)
+                    .onKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            (
+                                event.key == Key.DirectionCenter ||
+                                    event.key == Key.Enter ||
+                                    event.key == Key.Back
+                            )
+                        ) {
+                            onToggleBlackout()
+                            true
+                        } else {
+                            false
+                        }
+                    }.focusable(),
+            )
         }
     }
 }
