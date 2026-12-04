@@ -8,10 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -83,6 +83,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -909,12 +910,9 @@ fun TvApp(viewModel: SharedViewModel) {
 }
 
 /**
- * What the TV shows while the app is starting, in place of the black screen it used to: the app's
- * mark on a plate in the theme's accent, the name, and a spinner that says the wait is the app's and not
- * the box's.
- *
- * Drawn rather than loaded from a file: one screen, one frame, and nothing to decode at the exact
- * moment everything else is decoding.
+ * What the TV shows while the app is starting, in place of the black screen it used to: the app's own
+ * mark — the note in a play shape, the very vector the launcher tile carries — the name, and a spinner
+ * that says the wait is the app's and not the box's.
  */
 @Composable
 private fun TvSplashScreen(modifier: Modifier = Modifier) {
@@ -922,33 +920,25 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
         modifier.fillMaxSize().background(SpotifyBlack),
         contentAlignment = Alignment.Center,
     ) {
-        // A soft bloom of the theme's accent behind the mark, so the first screen has a light in it
+        // A soft bloom of the mark's own colour behind it, so the first screen has a light in it
         // instead of being the same flat black the app used to open on.
         Box(
             Modifier
                 .size(620.dp)
                 .background(
                     Brush.radialGradient(
-                        listOf(SpotifyGreen.copy(alpha = 0.20f), Color.Transparent),
+                        listOf(Color(0xFF35D6E8).copy(alpha = 0.18f), Color.Transparent),
                     ),
                 ),
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                Modifier
-                    .size(132.dp)
-                    .clip(RoundedCornerShape(30.dp))
-                    .background(SpotifyGreen),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    SimpIcons.PlayArrow,
-                    contentDescription = null,
-                    // White on the accent, as YouTube Music's own mark is; black on the light Mono.
-                    tint = if (SpotifyGreen.luminance() > 0.5f) Color.Black else Color.White,
-                    modifier = Modifier.size(72.dp),
-                )
-            }
+            // The app's own logo, from the same file the TV's app row is drawn with, so picking a
+            // theme never leaves the splash in a mark the icon does not carry.
+            Image(
+                painter = painterResource(R.drawable.tv_icon),
+                contentDescription = null,
+                modifier = Modifier.size(196.dp),
+            )
             Text(
                 "SimpMusic",
                 color = Color.White,
@@ -2082,7 +2072,10 @@ private fun TvHomeScreen(
     LazyColumn(
         Modifier.fillMaxSize(),
         state = listState,
-        contentPadding = PaddingValues(bottom = 40.dp),
+        // The bar is opaque, so nothing of the hero ever showed above it: starting the page below it
+        // changes nothing on screen, and it leaves the hero a target the bar's Down can land on — left
+        // at the very top it was behind the bar and the page could not be scrolled from there again.
+        contentPadding = PaddingValues(top = 92.dp, bottom = 40.dp),
     ) {
         item {
             TvHero(
@@ -3166,8 +3159,11 @@ private fun TvNowPlayingScreen(
                         .clip(CircleShape)
                         // The transport's own tray, drawn in the theme's surface rather than a fixed grey:
                         // a grey disc left on a navy or amber page is a piece of another theme.
+                        //
+                        // NOT a focusGroup: a group swallows the arrows at its edge, so from the play
+                        // button the heart on its left, the queue on its right and the bar above it
+                        // could not be reached at all — the D-pad stayed on the transport for ever.
                         .background(SpotifySurface)
-                        .focusGroup()
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
