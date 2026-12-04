@@ -1,0 +1,42 @@
+name: Release Android TV APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: 'recursive'
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: "microsoft"
+          cache: 'gradle'
+      - name: Build APK (FOSS)
+        run: ./gradlew :tvApp:assembleDebug -PisFullBuild=false
+      - name: Name the APK
+        run: cp "$(ls tvApp/build/outputs/apk/debug/*.apk | head -n1)" SimpMusic-TV-1.0.0.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SimpMusic-TV-1.0.0
+          path: SimpMusic-TV-1.0.0.apk
+      # Published by the runner's own gh rather than an action from elsewhere: the release is the
+      # repository's, so the token the workflow already has is all it takes.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release edit v1.0.0 --notes-file tvApp/RELEASE_NOTES.md
+            gh release upload v1.0.0 SimpMusic-TV-1.0.0.apk --clobber
+          else
+            gh release create v1.0.0 SimpMusic-TV-1.0.0.apk \
+              --title "SimpMusic TV 1.0.0" \
+              --notes-file tvApp/RELEASE_NOTES.md
+          fi
