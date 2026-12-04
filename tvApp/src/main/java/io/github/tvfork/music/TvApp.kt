@@ -3169,7 +3169,9 @@ private fun TvAlbumScreen(
         albumRepository.getAlbumData(album.id).collect { result ->
             if (result is Resource.Success) {
                 tracks = result.data?.tracks.orEmpty()
-                artists = result.data?.album?.artists?.joinToString { it.name }.orEmpty()
+                // The album IS the page's data — its artists are a list of their own, not an album
+                // wrapped in one — and each of them is read by name.
+                artists = result.data?.artists.orEmpty().joinToString { it.name }
             } else {
                 tracks = emptyList()
             }
