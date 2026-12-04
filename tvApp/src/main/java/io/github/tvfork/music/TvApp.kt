@@ -3518,9 +3518,13 @@ private fun TvNowPlayingScreen(
     val nextFocus = remember { FocusRequester() }
     val repeatFocus = remember { FocusRequester() }
     val blackoutFocus = remember { FocusRequester() }
-    // TEMPORARY, for a video of the problem: what the page's focus did and which key it last saw.
+    // TEMPORARY, for a photo of the page rather than a video: what the page's focus did and which
+    // key it last saw.
     var lastKey by remember { mutableStateOf("—") }
     var focusReport by remember { mutableStateOf("asking") }
+    // The play disc's focus, read on the page and not down in the tray, so the read-out below can
+    // say whether the page has been pulled onto the disc.
+    var playFocused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         // The BAR takes the focus, not the play button: Left and Right on it are the ten-second
         // jumps, and until it was the element the screen opened on, the D-pad had to find it first —
@@ -3559,25 +3563,13 @@ private fun TvNowPlayingScreen(
         Modifier
             .fillMaxSize()
             .background(SpotifyBlack)
-            // TEMPORARY, for a video of the problem: records every key the page receives, so a
-            // press that never arrives here is a press the page never got at all.
+            // TEMPORARY, for a photo of the page rather than a video: records every key the page
+            // receives, so a press that never arrives here is a press the page never got at all.
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     lastKey = event.key.toString().removePrefix("Key.").removePrefix("Direction")
                 }
                 false
-            }
-            // A page whose focus is nowhere is the page where nothing highlights: a focused row that is
-            // removed — the queue closing, a panel closing, the night screen leaving — leaves the D-pad
-            // pressing into nothing. Play/pause takes the focus back by itself: it is the one control
-            // on the page that is always there, and the whole page is reachable from it again.
-            .onFocusChanged { state ->
-                if (!state.hasFocus) {
-                    pageScope.launch {
-                        delay(120)
-                        runCatching { playerFocus.requestFocus() }
-                    }
-                }
             },
     ) {
         // The sleeve itself, full bleed and blurred, under a dark veil: the page then shows the
@@ -3747,7 +3739,6 @@ private fun TvNowPlayingScreen(
                     ) {
                         Icon(SimpIcons.SkipPrevious, contentDescription = "Previous")
                     }
-                    var playFocused by remember { mutableStateOf(false) }
                     Box(
                         Modifier
                             .size(46.dp)
@@ -3999,8 +3990,9 @@ private fun TvNowPlayingScreen(
             )
         }
 
-        // TEMPORARY, for a video of the problem: whether the page's focus landed, and the last key
-        // it was given. Bottom left, over the page and over the blackout.
+        // TEMPORARY, for a photo of the page rather than a video: whether the page's focus landed,
+        // whether the play disc holds it, and the last key it was given. Bottom left, over the page
+        // and over the blackout.
         Box(
             Modifier
                 .align(Alignment.BottomStart)
@@ -4009,7 +4001,7 @@ private fun TvNowPlayingScreen(
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             Text(
-                "focus: $focusReport • last key: $lastKey",
+                "focus: $focusReport • play: ${if (playFocused) "ON" else "off"} • key: $lastKey",
                 color = Color.White,
                 fontSize = 12.sp,
             )
