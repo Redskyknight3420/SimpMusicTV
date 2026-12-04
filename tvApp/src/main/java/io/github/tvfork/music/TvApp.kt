@@ -99,6 +99,8 @@ import com.maxrave.domain.data.model.browse.album.Track
 import com.maxrave.domain.data.model.home.Content
 import com.maxrave.domain.data.model.home.HomeItem
 import com.maxrave.domain.data.model.searchResult.songs.SongsResult
+import com.maxrave.domain.data.model.searchResult.albums.AlbumsResult
+import com.maxrave.domain.data.model.searchResult.artists.ArtistsResult
 import com.maxrave.domain.data.model.streams.TimeLine
 import com.maxrave.domain.data.model.streams.YouTubeWatchEndpoint
 import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
@@ -107,6 +109,7 @@ import com.maxrave.domain.mediaservice.handler.PlaylistType
 import com.maxrave.domain.mediaservice.handler.QueueData
 import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
+import com.maxrave.domain.repository.AlbumRepository
 import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.repository.SongRepository
 import com.maxrave.domain.utils.Resource
@@ -326,6 +329,20 @@ private data class TvPlaylistRef(
     val playlistId: String,
 )
 
+/** One artist of the search results: their page, and what its header says before it is read. */
+private data class TvArtistRef(
+    val id: String,
+    val name: String,
+    val artwork: String?,
+)
+
+/** One album of the search results or of an artist's page, and the sleeve its page opens with. */
+private data class TvAlbumRef(
+    val id: String,
+    val title: String,
+    val artwork: String?,
+)
+
 /**
  * One card of the signed-out library: a chart playlist or top artist of the country, an album it
  * released there, or a show from its podcasts page.
@@ -392,6 +409,11 @@ fun TvApp(viewModel: SharedViewModel) {
     var showQueue by rememberSaveable { mutableStateOf(false) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var openPlaylist by remember { mutableStateOf<TvPlaylistRef?>(null) }
+    // An artist's page and an album's page, over the section the way a playlist's page is: an artist
+    // is opened from a search result or from a card, and an album from either of those or from the
+    // artist's own page.
+    var openArtist by remember { mutableStateOf<TvArtistRef?>(null) }
+    var openAlbum by remember { mutableStateOf<TvAlbumRef?>(null) }
 
     val nowPlaying by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
@@ -476,6 +498,30 @@ fun TvApp(viewModel: SharedViewModel) {
             }
         }
         hadPlaylist = openPlaylist != null
+    }
+    // An artist's page and an album's page are the same: each was drawn over what was under it and
+    // took the focus with it when it closed, so the bar takes it back and the page under it follows.
+    var hadArtist by remember { mutableStateOf(false) }
+    LaunchedEffect(openArtist) {
+        if (hadArtist && openArtist == null) {
+            focusTick++
+            scope.launch {
+                delay(60)
+                runCatching { menuFocus.requestFocus() }
+            }
+        }
+        hadArtist = openArtist != null
+    }
+    var hadAlbum by remember { mutableStateOf(false) }
+    LaunchedEffect(openAlbum) {
+        if (hadAlbum && openAlbum == null) {
+            focusTick++
+            scope.launch {
+                delay(60)
+                runCatching { menuFocus.requestFocus() }
+            }
+        }
+        hadAlbum = openAlbum != null
     }
 
     // The splash. Home's first response is what it waits for — that is the black screen the TV
@@ -596,29 +642,33 @@ fun TvApp(viewModel: SharedViewModel) {
             // A song row plays the track itself.
             playTrack(content.toTrack())
         } else {
-            // A Home row is a playlist or an album, whose own playlist page is what its play button
-            // points at; an artist's channel, whose songs are played; or a podcast show, whose page
-            // lists its episodes.
-            val card = content.toLibraryCard()
-            if (card != null) {
-                val browseId = card.browseId
-                if (card.isArtist() && browseId != null) {
-                    playBrowse(browseId)
-                } else {
-                    card.toPlaylistRef()?.let { openPlaylist = it }
-                }
+            // A Home row or a search result: an artist ("UC…"), whose own page lists their top songs
+            // and albums; an album ("MPRE…"), whose own page lists its songs; or the playlist page
+            // the row's play button points at.
+            val id = content.playEndpoint?.playlistId ?: content.playlistId ?: content.browseId
+            val artwork = content.thumbnails.lastOrNull()?.url
+            when {
+                id == null -> Unit
+                id.startsWith("UC") -> openArtist = TvArtistRef(id, content.title, artwork)
+                id.startsWith("MPRE") -> openAlbum = TvAlbumRef(id, content.title, artwork)
+                else -> openPlaylist = TvPlaylistRef(content.title, artwork, id)
             }
         }
     }
 
-    // A signed-out library card: a playlist's page, or the songs or episodes of an artist's or a
-    // podcast show's page, started from there.
+    // A signed-out library card: an artist's page, an album's page, or a playlist's page.
     val openCard: (TvLibraryCardItem) -> Unit = { card ->
         val browseId = card.browseId
-        if (card.isArtist() && browseId != null) {
-            playBrowse(browseId)
-        } else {
-            card.toPlaylistRef()?.let { openPlaylist = it }
+        when {
+            browseId != null && browseId.startsWith("UC") ->
+                openArtist = TvArtistRef(browseId, card.title, card.artwork)
+            browseId != null && browseId.startsWith("MPRE") ->
+                openAlbum = TvAlbumRef(browseId, card.title, card.artwork)
+            browseId != null && browseId.startsWith("MPSPP") ->
+                openPlaylist = TvPlaylistRef(card.title, card.artwork, podcastPlaylistId(browseId))
+            card.playlistId != null ->
+                openPlaylist = TvPlaylistRef(card.title, card.artwork, card.playlistId)
+            else -> Unit
         }
     }
 
@@ -633,6 +683,14 @@ fun TvApp(viewModel: SharedViewModel) {
     }
     BackHandler(enabled = !showNowPlaying && openPlaylist != null) {
         openPlaylist = null
+    }
+    // The pages over the section close in the order they were opened: the album over the artist's page
+    // first, then the artist itself — otherwise a Back on the album would leave the artist under it.
+    BackHandler(enabled = !showNowPlaying && openAlbum != null) {
+        openAlbum = null
+    }
+    BackHandler(enabled = !showNowPlaying && openAlbum == null && openArtist != null) {
+        openArtist = null
     }
     BackHandler(enabled = !showNowPlaying && openPlaylist == null && !showAccountPage && section != TvSection.Home) {
         section = TvSection.Home
@@ -674,7 +732,12 @@ fun TvApp(viewModel: SharedViewModel) {
             // still focusable — a press towards the edge of the player landed on a card nobody could
             // see, and changed the music behind the user's back. Home's scroll lives in the shell, so
             // coming back keeps its place.
-            if (!showNowPlaying && openPlaylist == null && !showAccountPage) {
+            if (!showNowPlaying &&
+                openPlaylist == null &&
+                openArtist == null &&
+                openAlbum == null &&
+                !showAccountPage
+            ) {
             when (section) {
                 TvSection.Home ->
                     TvHomeScreen(
@@ -696,6 +759,8 @@ fun TvApp(viewModel: SharedViewModel) {
                         viewModel = searchViewModel,
                         pageFocus = pageFocus,
                         onPlayTrack = playTrack,
+                        onOpenAlbum = { album -> openAlbum = album },
+                        onOpenArtist = { artist -> openArtist = artist },
                     )
 
                 TvSection.Library ->
@@ -783,6 +848,32 @@ fun TvApp(viewModel: SharedViewModel) {
                             page.playlistId.removePrefix("VL"),
                             continuation,
                         )
+                    },
+                )
+            }
+
+            // An artist's page, under the bar: their top songs and their albums. Nothing of it is
+            // drawn while an album is over it — its rows would still be focusable underneath.
+            if (openAlbum == null) {
+                openArtist?.let { artist ->
+                    TvArtistScreen(
+                        artist = artist,
+                        pageFocus = pageFocus,
+                        onBack = { openArtist = null },
+                        onPlayTrack = playTrack,
+                        onOpenAlbum = { album -> openAlbum = album },
+                    )
+                }
+            }
+
+            // An album's page: the sleeve, the artist, and its songs, each one played from the list.
+            openAlbum?.let { album ->
+                TvAlbumScreen(
+                    album = album,
+                    pageFocus = pageFocus,
+                    onBack = { openAlbum = null },
+                    onPlayTracks = { tracks, index, continuation ->
+                        playPlaylist(tracks, index, album.title, null, continuation)
                     },
                 )
             }
@@ -2669,15 +2760,21 @@ private fun TvSearchScreen(
     viewModel: SearchViewModel,
     pageFocus: FocusRequester,
     onPlayTrack: (Track) -> Unit,
+    onOpenAlbum: (TvAlbumRef) -> Unit,
+    onOpenArtist: (TvArtistRef) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    // Which of the three lists the results are read as: the search itself is one request for all of
+    // them, so moving between the tabs never asks YouTube again.
+    var tab by rememberSaveable { mutableStateOf("Songs") }
     val state by viewModel.searchScreenState.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
 
     fun runSearch() {
         val text = query.trim()
         if (text.isNotEmpty()) {
-            viewModel.searchSongs(text)
+            viewModel.searchAll(text)
+            viewModel.insertSearchHistory(text)
             focusManager.clearFocus()
         }
     }
@@ -2685,7 +2782,7 @@ private fun TvSearchScreen(
     Column(Modifier.fillMaxSize().padding(top = 96.dp, start = 40.dp, end = 40.dp)) {
         Text("Search", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 22.dp),
+            Modifier.fillMaxWidth().padding(top = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -2717,25 +2814,139 @@ private fun TvSearchScreen(
                 Icon(SimpIcons.Search, contentDescription = "Search")
             }
         }
-        if (state.searchSongsResult.isEmpty()) {
-            Text("Search songs, albums and artists", color = SpotifySubtext, fontSize = 18.sp)
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                items(state.searchSongsResult) { result: SongsResult ->
-                    val track = result.toTrack()
-                    TvTrackRow(
-                        title = track.title,
-                        artist = track.artists?.joinToString { it.name }.orEmpty(),
-                        artwork = track.thumbnails?.lastOrNull()?.url,
-                        onClick = { onPlayTrack(track) },
-                    )
-                }
+        // One search, three lists: the songs are played, the albums and the artists are each opened
+        // on a page of their own — an artist's page lists their top songs and their albums.
+        Row(
+            Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val counts =
+                listOf(
+                    "Songs" to state.searchSongsResult.size,
+                    "Albums" to state.searchAlbumsResult.size,
+                    "Artists" to state.searchArtistsResult.size,
+                )
+            counts.forEach { (name, count) ->
+                TvFilterChip(
+                    label = if (count > 0) "$name ($count)" else name,
+                    selected = tab == name,
+                    onClick = { tab = name },
+                )
             }
         }
+        val empty = state.searchSongsResult.isEmpty() && state.searchAlbumsResult.isEmpty() && state.searchArtistsResult.isEmpty()
+        when {
+            tab == "Songs" && state.searchSongsResult.isNotEmpty() ->
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(state.searchSongsResult) { result: SongsResult ->
+                        val track = result.toTrack()
+                        TvTrackRow(
+                            title = track.title,
+                            artist = track.artists?.joinToString { it.name }.orEmpty(),
+                            artwork = track.thumbnails?.lastOrNull()?.url,
+                            onClick = { onPlayTrack(track) },
+                        )
+                    }
+                }
+
+            tab == "Albums" && state.searchAlbumsResult.isNotEmpty() ->
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(5),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                ) {
+                    gridItems(state.searchAlbumsResult) { album: AlbumsResult ->
+                        TvLibraryCard(
+                            title = album.title,
+                            artwork = album.thumbnails.lastOrNull()?.url,
+                            onClick = {
+                                onOpenAlbum(
+                                    TvAlbumRef(album.browseId, album.title, album.thumbnails.lastOrNull()?.url),
+                                )
+                            },
+                        )
+                    }
+                }
+
+            tab == "Artists" && state.searchArtistsResult.isNotEmpty() ->
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(5),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                ) {
+                    gridItems(state.searchArtistsResult) { artist: ArtistsResult ->
+                        TvArtistCard(
+                            name = artist.artist,
+                            artwork = artist.thumbnails.lastOrNull()?.url,
+                            onClick = {
+                                onOpenArtist(
+                                    TvArtistRef(artist.browseId, artist.artist, artist.thumbnails.lastOrNull()?.url),
+                                )
+                            },
+                        )
+                    }
+                }
+
+            else ->
+                Text(
+                    if (empty) {
+                        if (query.isBlank()) "Search songs, albums and artists" else "Nothing found for “$query”"
+                    } else {
+                        "No ${tab.lowercase()} for “$query”"
+                    },
+                    color = SpotifySubtext,
+                    fontSize = 18.sp,
+                )
+        }
+    }
+}
+
+/** One artist of a search or a page of their own: a round picture of them, and their name. */
+@Composable
+private fun TvArtistCard(
+    name: String,
+    artwork: String?,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(CoverShape)
+            .background(if (focused) SpotifySurfaceHover else SpotifySurface)
+            .border(
+                if (focused) 2.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent,
+                CoverShape,
+            ).onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        AsyncImage(
+            model = artwork,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape),
+        )
+        Text(
+            name,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }
 
@@ -2781,6 +2992,272 @@ private fun TvTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+/**
+ * An artist's own page, opened from a search result or a card: their picture, their name, their top
+ * songs — each played from the list — and their albums, each opened on a page of its own.
+ *
+ * One browse of their page, read with the same "Song" label Home's rows are read with: its sections
+ * come back as song rows and as album cards, so nothing here needs a second request.
+ */
+@Composable
+private fun TvArtistScreen(
+    artist: TvArtistRef,
+    pageFocus: FocusRequester,
+    onBack: () -> Unit,
+    onPlayTrack: (Track) -> Unit,
+    onOpenAlbum: (TvAlbumRef) -> Unit,
+) {
+    val homeRepository: HomeRepository = koinInject()
+    var contents by remember(artist) { mutableStateOf<List<Content>>(emptyList()) }
+    var loading by remember(artist) { mutableStateOf(true) }
+
+    LaunchedEffect(artist) {
+        loading = true
+        homeRepository.getBrowsePage(artist.id, null, "Song").collect { result ->
+            contents =
+                if (result is Resource.Success) {
+                    result.data?.contents.orEmpty()
+                } else {
+                    emptyList()
+                }
+            loading = false
+        }
+    }
+
+    val songs = remember(contents) { contents.filter { it.videoId != null }.distinctBy { it.videoId } }
+    val albums =
+        remember(contents) {
+            contents
+                .filter { it.browseId?.startsWith("MPRE") == true }
+                .distinctBy { it.browseId }
+        }
+    LaunchedEffect(Unit) {
+        delay(140)
+        // The page opens on its Back, so the songs and the albums below it are a press away.
+        runCatching { pageFocus.requestFocus() }
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().background(SpotifyBlack),
+        contentPadding = PaddingValues(start = 40.dp, top = 96.dp, end = 40.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TvControlButton(onClick = onBack, modifier = Modifier.focusRequester(pageFocus)) {
+                    Icon(SimpIcons.ArrowBackIosNew, contentDescription = "Back")
+                }
+                Text("Artist", color = SpotifySubtext, fontSize = 18.sp)
+            }
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+            ) {
+                AsyncImage(
+                    model = artist.artwork,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(160.dp).clip(CircleShape),
+                )
+                Column(Modifier.padding(bottom = 10.dp)) {
+                    Text(
+                        artist.name,
+                        color = Color.White,
+                        fontSize = 34.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (loading) {
+                            "Loading their songs…"
+                        } else {
+                            "${songs.size} songs • ${albums.size} albums"
+                        },
+                        color = SpotifySubtext,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+        }
+        if (loading) {
+            item {
+                Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SpotifyGreen)
+                }
+            }
+        }
+        if (!loading && songs.isNotEmpty()) {
+            item {
+                Text("Top songs", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            }
+            itemsIndexed(songs) { _, content ->
+                val track = content.toTrack()
+                TvTrackRow(
+                    title = track.title,
+                    artist = track.artists?.joinToString { it.name }.orEmpty(),
+                    artwork = track.thumbnails?.lastOrNull()?.url,
+                    onClick = { onPlayTrack(track) },
+                )
+            }
+        }
+        if (!loading && albums.isNotEmpty()) {
+            item {
+                Text("Albums", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            }
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                ) {
+                    items(albums) { content ->
+                        TvSquareCard(
+                            title = content.title,
+                            artwork = content.thumbnails.lastOrNull()?.url,
+                            onClick = {
+                                content.browseId?.let { id ->
+                                    onOpenAlbum(
+                                        TvAlbumRef(id, content.title, content.thumbnails.lastOrNull()?.url),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if (!loading && songs.isEmpty() && albums.isEmpty()) {
+            item {
+                Text("Nothing to show for this artist", color = SpotifySubtext, fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+/**
+ * An album's own page: the sleeve, the artist and its songs — each one played from the list, or the
+ * whole album with Play all. Read from the album's own id, so a search result and an artist's card
+ * both land on the same page.
+ */
+@Composable
+private fun TvAlbumScreen(
+    album: TvAlbumRef,
+    pageFocus: FocusRequester,
+    onBack: () -> Unit,
+    onPlayTracks: (List<Track>, Int, String?) -> Unit,
+) {
+    val albumRepository: AlbumRepository = koinInject()
+    var tracks by remember(album) { mutableStateOf<List<Track>>(emptyList()) }
+    var artists by remember(album) { mutableStateOf("") }
+    var loading by remember(album) { mutableStateOf(true) }
+    val playAllFocus = remember { FocusRequester() }
+
+    LaunchedEffect(album) {
+        loading = true
+        albumRepository.getAlbumData(album.id).collect { result ->
+            if (result is Resource.Success) {
+                tracks = result.data?.tracks.orEmpty()
+                artists = result.data?.album?.artists?.joinToString { it.name }.orEmpty()
+            } else {
+                tracks = emptyList()
+            }
+            loading = false
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { playAllFocus.requestFocus() }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(SpotifyBlack)
+            .padding(start = 40.dp, top = 96.dp, end = 40.dp, bottom = 24.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TvControlButton(onClick = onBack, modifier = Modifier.focusRequester(pageFocus)) {
+                Icon(SimpIcons.ArrowBackIosNew, contentDescription = "Back")
+            }
+            Text("Album", color = SpotifySubtext, fontSize = 18.sp)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 22.dp),
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            AsyncImage(
+                model = album.artwork,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(180.dp).clip(RoundedCornerShape(4.dp)),
+            )
+            Column(Modifier.padding(bottom = 8.dp)) {
+                Text(
+                    album.title,
+                    color = Color.White,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    artists,
+                    color = SpotifySubtext,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Button(
+                    onClick = { if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, null) },
+                    modifier = Modifier.padding(top = 16.dp).focusRequester(playAllFocus),
+                ) {
+                    Text("Play all")
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        when {
+            loading ->
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SpotifyGreen)
+                }
+
+            tracks.isEmpty() ->
+                Text("This album has no songs to show", color = SpotifySubtext, fontSize = 18.sp)
+
+            else ->
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    itemsIndexed(tracks) { index, track ->
+                        TvTrackRow(
+                            title = track.title,
+                            artist = track.artists?.joinToString { it.name }.orEmpty(),
+                            artwork = track.thumbnails?.lastOrNull()?.url,
+                            onClick = { onPlayTracks(tracks, index, null) },
+                        )
+                    }
+                }
         }
     }
 }
@@ -3039,12 +3516,26 @@ private fun TvNowPlayingScreen(
     val nextFocus = remember { FocusRequester() }
     val repeatFocus = remember { FocusRequester() }
     val blackoutFocus = remember { FocusRequester() }
+    // TEMPORARY, for a video of the problem: what the page's focus did and which key it last saw.
+    var lastKey by remember { mutableStateOf("—") }
+    var focusReport by remember { mutableStateOf("asking") }
     LaunchedEffect(Unit) {
-        delay(160)
         // The BAR takes the focus, not the play button: Left and Right on it are the ten-second
         // jumps, and until it was the element the screen opened on, the D-pad had to find it first —
         // which it never did, so the jumps could not be used at all. Play/pause is one press down.
-        runCatching { seekFocus.requestFocus() }
+        //
+        // Asked AGAIN until it lands, not once: requestFocus returns whether it took, and a page
+        // that is not laid out yet refuses — one refusal leaves nothing focused, and a page with
+        // nothing focused has no highlight at all and no press that moves anywhere, because a
+        // directional search with no element to start from has nowhere to go.
+        var granted = false
+        var tries = 0
+        while (!granted && tries < 20) {
+            delay(if (tries == 0) 160 else 80)
+            tries++
+            granted = runCatching { seekFocus.requestFocus() }.getOrDefault(false)
+        }
+        focusReport = if (granted) "seek on try $tries" else "none after $tries"
     }
     // A panel is opened INTO, not behind: it covers the controls, so a focus kept on the button that
     // opened it leaves the highlight where nobody can see it and the panel's own rows out of reach.
@@ -3066,6 +3557,14 @@ private fun TvNowPlayingScreen(
         Modifier
             .fillMaxSize()
             .background(SpotifyBlack)
+            // TEMPORARY, for a video of the problem: records every key the page receives, so a
+            // press that never arrives here is a press the page never got at all.
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    lastKey = event.key.toString().removePrefix("Key.").removePrefix("Direction")
+                }
+                false
+            }
             // A page whose focus is nowhere is the page where nothing highlights: a focused row that is
             // removed — the queue closing, a panel closing, the night screen leaving — leaves the D-pad
             // pressing into nothing. Play/pause takes the focus back by itself: it is the one control
@@ -3246,17 +3745,27 @@ private fun TvNowPlayingScreen(
                     ) {
                         Icon(SimpIcons.SkipPrevious, contentDescription = "Previous")
                     }
+                    var playFocused by remember { mutableStateOf(false) }
                     Box(
                         Modifier
                             .size(46.dp)
                             .clip(CircleShape)
                             .background(Color.White)
-                            .focusRequester(playerFocus)
+                            // A ring while it holds the focus: the page's one WHITE disc is the one
+                            // control whose highlight is drawn as a faint white veil, so the disc
+                            // that the page opens on, and that Play has to pass through, was the
+                            // control that never looked focused at all.
+                            .border(
+                                if (playFocused) 3.dp else 0.dp,
+                                SpotifyGreen,
+                                CircleShape,
+                            ).focusRequester(playerFocus)
                             .focusProperties {
                                 up = seekFocus
                                 left = previousFocus
                                 right = nextFocus
-                            }.clickable(onClick = onPlayPause),
+                            }.onFocusChanged { playFocused = it.isFocused }
+                            .clickable(onClick = onPlayPause),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -3485,6 +3994,22 @@ private fun TvNowPlayingScreen(
                             false
                         }
                     }.focusable(),
+            )
+        }
+
+        // TEMPORARY, for a video of the problem: whether the page's focus landed, and the last key
+        // it was given. Bottom left, over the page and over the blackout.
+        Box(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(12.dp)
+                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Text(
+                "focus: $focusReport • last key: $lastKey",
+                color = Color.White,
+                fontSize = 12.sp,
             )
         }
     }
