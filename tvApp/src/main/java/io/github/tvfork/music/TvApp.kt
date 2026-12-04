@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -155,14 +156,15 @@ import org.koin.compose.viewmodel.koinViewModel
 
 // The colours every page is drawn with, as snapshot state rather than constants: the theme is a
 // setting of the TV, and one picked there has to repaint the whole shell at once instead of waiting
-// for the next launch. The names stay the ones every page already draws with.
-private var SpotifyGreen by mutableStateOf(Color(0xFF1ED760))
-private var SpotifyBlack by mutableStateOf(Color(0xFF000000))
-private var SpotifyBackground by mutableStateOf(Color(0xFF121212))
-private var SpotifySurface by mutableStateOf(Color(0xFF232323))
-private var SpotifySurfaceHover by mutableStateOf(Color(0xFF2A2A2A))
-private var SpotifySubtext by mutableStateOf(Color(0xFFB3B3B3))
-private var SpotifyLine by mutableStateOf(Color(0xFF4D4D4D))
+// for the next launch. The names stay the ones every page already draws with; the colours are the ones
+// the main theme holds, so the first frame is already painted in it.
+private var SpotifyGreen by mutableStateOf(Color(0xFFFF0000))
+private var SpotifyBlack by mutableStateOf(Color(0xFF0F0F0F))
+private var SpotifyBackground by mutableStateOf(Color(0xFF0F0F0F))
+private var SpotifySurface by mutableStateOf(Color(0xFF212121))
+private var SpotifySurfaceHover by mutableStateOf(Color(0xFF303030))
+private var SpotifySubtext by mutableStateOf(Color(0xFFAAAAAA))
+private var SpotifyLine by mutableStateOf(Color(0xFF717171))
 private val CoverShape = RoundedCornerShape(8.dp)
 
 /** One theme of the TV: what Settings lists it as, and the seven colours it repaints the shell in. */
@@ -185,15 +187,17 @@ private data class TvTheme(
 private val TvThemes =
     listOf(
         TvTheme(
-            id = "green",
-            name = "Green",
-            accent = Color(0xFF1ED760),
-            black = Color(0xFF000000),
-            background = Color(0xFF121212),
-            surface = Color(0xFF232323),
-            surfaceHover = Color(0xFF2A2A2A),
-            subtext = Color(0xFFB3B3B3),
-            line = Color(0xFF4D4D4D),
+            // YouTube Music's own TV palette: its red mark on YouTube's dark background, with the
+            // raised surface and the grey line the app uses for everything below the fold.
+            id = "youtube",
+            name = "YouTube Music",
+            accent = Color(0xFFFF0000),
+            black = Color(0xFF0F0F0F),
+            background = Color(0xFF0F0F0F),
+            surface = Color(0xFF212121),
+            surfaceHover = Color(0xFF303030),
+            subtext = Color(0xFFAAAAAA),
+            line = Color(0xFF717171),
         ),
         TvTheme(
             id = "midnight",
@@ -252,7 +256,9 @@ private val TvThemes =
         ),
     )
 
-private const val TV_THEME_DEFAULT = "green"
+// The main theme is YouTube Music's own: a TV left on an older build stored "green", and the fallback
+// of [tvTheme] lands that on the first theme, which is this one now.
+private const val TV_THEME_DEFAULT = "youtube"
 
 /** The theme stored under [id], or the default one when the TV holds an id no build offers. */
 private fun tvTheme(id: String?): TvTheme = TvThemes.firstOrNull { it.id == id } ?: TvThemes.first()
@@ -645,7 +651,9 @@ fun TvApp(viewModel: SharedViewModel) {
         colorScheme =
             darkColorScheme(
                 primary = SpotifyGreen,
-                onPrimary = Color.Black,
+                // White on the accent, exactly as YouTube Music paints its own mark and play buttons;
+                // black only where the accent is so light (the Mono theme) white would disappear.
+                onPrimary = if (SpotifyGreen.luminance() > 0.5f) Color.Black else Color.White,
                 background = SpotifyBlack,
                 onBackground = Color.White,
                 surface = SpotifySurface,
@@ -902,7 +910,8 @@ fun TvApp(viewModel: SharedViewModel) {
 
 /**
  * What the TV shows while the app is starting, in place of the black screen it used to: the app's
- * mark on a green plate, the name, and a spinner that says the wait is the app's and not the box's.
+ * mark on a plate in the theme's accent, the name, and a spinner that says the wait is the app's and not
+ * the box's.
  *
  * Drawn rather than loaded from a file: one screen, one frame, and nothing to decode at the exact
  * moment everything else is decoding.
@@ -913,8 +922,8 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
         modifier.fillMaxSize().background(SpotifyBlack),
         contentAlignment = Alignment.Center,
     ) {
-        // A soft green bloom behind the mark, so the first screen has a light in it instead of
-        // being the same flat black the app used to open on.
+        // A soft bloom of the theme's accent behind the mark, so the first screen has a light in it
+        // instead of being the same flat black the app used to open on.
         Box(
             Modifier
                 .size(620.dp)
@@ -935,7 +944,8 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
                 Icon(
                     SimpIcons.PlayArrow,
                     contentDescription = null,
-                    tint = Color.Black,
+                    // White on the accent, as YouTube Music's own mark is; black on the light Mono.
+                    tint = if (SpotifyGreen.luminance() > 0.5f) Color.Black else Color.White,
                     modifier = Modifier.size(72.dp),
                 )
             }
@@ -2241,7 +2251,13 @@ private fun TvHero(
                     Modifier.size(18.dp).clip(CircleShape).background(SpotifyGreen),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(SimpIcons.PlayArrow, contentDescription = null, tint = Color.Black, modifier = Modifier.size(12.dp))
+                    Icon(
+                        SimpIcons.PlayArrow,
+                        contentDescription = null,
+                        // White on the accent, as YouTube Music's own mark is; black on the light Mono.
+                        tint = if (SpotifyGreen.luminance() > 0.5f) Color.Black else Color.White,
+                        modifier = Modifier.size(12.dp),
+                    )
                 }
                 Text("FEATURED", color = SpotifySubtext, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
@@ -2785,8 +2801,8 @@ private fun TvPlaylistScreen(
     var tracks by remember(page) { mutableStateOf<List<Track>>(emptyList()) }
     var continuation by remember(page) { mutableStateOf<String?>(null) }
     var loading by remember(page) { mutableStateOf(true) }
-    // Which of the two buttons started the queue: the one that did is the green one, and the other
-    // goes back to a plain outline. Both green made them read as two equal choices, when only one
+    // Which of the two buttons started the queue: the one that did is the filled one, and the other
+    // goes back to a plain outline. Both filled made them read as two equal choices, when only one
     // describes what is actually playing.
     var startedShuffled by remember(page) { mutableStateOf(false) }
     val playAllFocus = remember { FocusRequester() }
@@ -2863,7 +2879,7 @@ private fun TvPlaylistScreen(
                 // shuffled play meant pressing Play all and then finding the shuffle control in the
                 // player.
                 //
-                // One green, one outlined: whichever started the queue is filled, and the other is a
+                // One filled, one outlined: whichever started the queue is filled, and the other is a
                 // plain button beside it. Both filled read as two equal choices, when only one of
                 // them says how the queue that is playing was built.
                 Row(
@@ -3195,8 +3211,8 @@ private fun TvNowPlayingScreen(
                 TvControlButton(onClick = onToggleLyrics, modifier = Modifier.focusRequester(lyricsButtonFocus)) {
                     Icon(SimpIcons.Lyrics, contentDescription = "Lyrics")
                 }
-                // Blackout: the page goes black and the player is left running. Green while it is on,
-                // the same way a lit shuffle marks itself green beside it.
+                // Blackout: the page goes black and the player is left running. Lit in the theme's accent
+                // while it is on, the same way a lit shuffle marks itself beside it.
                 TvControlButton(onClick = onToggleBlackout) {
                     Icon(
                         SimpIcons.DarkMode,
