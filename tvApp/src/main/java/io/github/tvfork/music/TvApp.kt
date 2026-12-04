@@ -403,6 +403,8 @@ fun TvApp(viewModel: SharedViewModel) {
     val country by settingsViewModel.location.collectAsStateWithLifecycle("")
     val searchViewModel: SearchViewModel = koinInject()
     val scope = rememberCoroutineScope()
+    // The activity, for the one thing the shell does outside Compose: closing the app.
+    val context = LocalContext.current
 
     var section by rememberSaveable { mutableStateOf(TvSection.Home) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -467,6 +469,10 @@ fun TvApp(viewModel: SharedViewModel) {
     var showLogin by rememberSaveable { mutableStateOf(false) }
     // Blackout: the page goes black and the player is left running.
     var blackout by rememberSaveable { mutableStateOf(false) }
+    // Leaving the app asks first. A remote's Back is one press away from the exit on Home, and a
+    // press meant to step back a page closed SimpMusic instead — over a pause, with the music under
+    // it, the user was left looking at the TV's own home screen.
+    var showExitConfirm by rememberSaveable { mutableStateOf(false) }
     // Bumped whenever a page that had the focus closes, so the screen behind takes it back: focus
     // held by a card that is gone leaves the D-pad with nowhere to go, and Home looks frozen.
     var focusTick by remember { mutableStateOf(0) }
@@ -695,6 +701,21 @@ fun TvApp(viewModel: SharedViewModel) {
     BackHandler(enabled = !showNowPlaying && openPlaylist == null && !showAccountPage && section != TvSection.Home) {
         section = TvSection.Home
     }
+    // On Home, with nothing over it, the app used to close at once: the TV's own home screen, and
+    // the music with it. Its last Back asks instead, and that question is the last page there is.
+    BackHandler(
+        enabled =
+            section == TvSection.Home &&
+                !showNowPlaying &&
+                openPlaylist == null &&
+                openArtist == null &&
+                openAlbum == null &&
+                !showAccountPage &&
+                !showLogin &&
+                !showExitConfirm,
+    ) {
+        showExitConfirm = true
+    }
     // The account page closes on Back like any other page, and it is registered after the three above
     // so a Back press meets it first: leaving it with the app's own exit dropped the user straight
     // out, while the page was asking them to choose who is listening.
@@ -736,7 +757,10 @@ fun TvApp(viewModel: SharedViewModel) {
                 openPlaylist == null &&
                 openArtist == null &&
                 openAlbum == null &&
-                !showAccountPage
+                !showAccountPage &&
+                // Nothing of Home is focusable while the question is up: the cards behind it would
+                // still take a press, and the answer would be given by a card nobody can see.
+                !showExitConfirm
             ) {
             when (section) {
                 TvSection.Home ->
@@ -880,7 +904,8 @@ fun TvApp(viewModel: SharedViewModel) {
 
             // Not under the account page either: the bar would still be focusable behind a page that
             // covers it, and a press would switch the section without anything changing on screen.
-            if (!showNowPlaying && !showAccountPage) {
+            // Nor behind the question about leaving: its two answers are the whole screen then.
+            if (!showNowPlaying && !showAccountPage && !showExitConfirm) {
                 TvTopBar(
                     section = section,
                     menuFocus = menuFocus,
@@ -979,6 +1004,24 @@ fun TvApp(viewModel: SharedViewModel) {
                     onLogIn = { answerAccount(true) },
                 )
             }
+
+            // The question about leaving, over the shell and under nothing: Cancel takes the focus, so
+            // a press aimed at the page is answered by the answer that keeps the app open.
+            if (showExitConfirm) {
+                TvExitDialog(
+                    onExit = { context.findActivity()?.finish() },
+                    onCancel = {
+                        showExitConfirm = false
+                        focusTick++
+                        // Home takes the focus back once the question has gone: the two answers were
+                        // the only focusable things on the screen, and they leave with it.
+                        scope.launch {
+                            delay(60)
+                            runCatching { menuFocus.requestFocus() }
+                        }
+                    },
+                )
+            }
         }
 
         // The sign-in page itself, drawn only when the shell above is not: it is the whole screen
@@ -999,6 +1042,122 @@ fun TvApp(viewModel: SharedViewModel) {
                 )
             }
         }
+    }
+}
+
+/**
+ * "Are you sure you want to exit?" — drawn over the section the Back press would have closed.
+ *
+ * Cancel is the answer the page opens on: the press that reached the question by accident never
+ * closes the app, and Exit is one step beside it rather than the one the page lands on.
+ */
+@Composable
+private fun TvExitDialog(
+    onExit: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val cancelFocus = remember { FocusRequester() }
+    val exitFocus = remember { FocusRequester() }
+    BackHandler { onCancel() }
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { cancelFocus.requestFocus() }
+    }
+    // The accent is white on some of the themes (Mono), so the destructive answer's text is read
+    // from it exactly as the shell reads its own onPrimary: black on an accent that is light.
+    val accentText = if (SpotifyGreen.luminance() > 0.5f) Color.Black else Color.White
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(SpotifyBlack.copy(alpha = 0.86f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .width(560.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(SpotifySurface)
+                .padding(horizontal = 40.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "Are you sure you want to exit?",
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "SimpMusic will close and go back to the TV’s home screen.",
+                color = SpotifySubtext,
+                fontSize = 15.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Spacer(Modifier.height(28.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                TvDialogButton(
+                    label = "Cancel",
+                    onClick = onCancel,
+                    modifier =
+                        Modifier
+                            .focusRequester(cancelFocus)
+                            .focusProperties { right = exitFocus },
+                )
+                TvDialogButton(
+                    label = "Exit",
+                    accentText = accentText,
+                    onClick = onExit,
+                    modifier =
+                        Modifier
+                            .focusRequester(exitFocus)
+                            .focusProperties { left = cancelFocus },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One answer of the question about leaving: a pill that lights up while it holds the focus — white
+ * for the answer that keeps the app open, the theme's accent for the one that closes it.
+ */
+@Composable
+private fun TvDialogButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accentText: Color? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "dialogButtonFocus")
+    Box(
+        modifier
+            .height(52.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }.clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    accentText != null && focused -> SpotifyGreen
+                    accentText != null -> SpotifyGreen.copy(alpha = 0.75f)
+                    focused -> Color.White.copy(alpha = 0.20f)
+                    else -> Color.White.copy(alpha = 0.10f)
+                },
+            ).border(
+                if (focused) 2.dp else 0.dp,
+                if (focused) Color.White else Color.Transparent,
+                RoundedCornerShape(10.dp),
+            ).onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 34.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = accentText ?: Color.White,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
@@ -3518,12 +3677,8 @@ private fun TvNowPlayingScreen(
     val nextFocus = remember { FocusRequester() }
     val repeatFocus = remember { FocusRequester() }
     val blackoutFocus = remember { FocusRequester() }
-    // TEMPORARY, for a photo of the page rather than a video: what the page's focus did and which
-    // key it last saw.
-    var lastKey by remember { mutableStateOf("—") }
-    var focusReport by remember { mutableStateOf("asking") }
-    // The play disc's focus, read on the page and not down in the tray, so the read-out below can
-    // say whether the page has been pulled onto the disc.
+    // The play disc's focus, read on the page and not down in the tray: the disc's own highlight is
+    // the ring drawn around it, and a white disc needs one that reads on white.
     var playFocused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         // The BAR takes the focus, not the play button: Left and Right on it are the ten-second
@@ -3541,7 +3696,6 @@ private fun TvNowPlayingScreen(
             tries++
             granted = runCatching { seekFocus.requestFocus() }.getOrDefault(false)
         }
-        focusReport = if (granted) "seek on try $tries" else "none after $tries"
     }
     // A panel is opened INTO, not behind: it covers the controls, so a focus kept on the button that
     // opened it leaves the highlight where nobody can see it and the panel's own rows out of reach.
@@ -3562,15 +3716,7 @@ private fun TvNowPlayingScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(SpotifyBlack)
-            // TEMPORARY, for a photo of the page rather than a video: records every key the page
-            // receives, so a press that never arrives here is a press the page never got at all.
-            .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    lastKey = event.key.toString().removePrefix("Key.").removePrefix("Direction")
-                }
-                false
-            },
+            .background(SpotifyBlack),
     ) {
         // The sleeve itself, full bleed and blurred, under a dark veil: the page then shows the
         // artwork THROUGH it instead of sitting on a flat black panel — the "liquid glass" backdrop.
@@ -3987,23 +4133,6 @@ private fun TvNowPlayingScreen(
                             false
                         }
                     }.focusable(),
-            )
-        }
-
-        // TEMPORARY, for a photo of the page rather than a video: whether the page's focus landed,
-        // whether the play disc holds it, and the last key it was given. Bottom left, over the page
-        // and over the blackout.
-        Box(
-            Modifier
-                .align(Alignment.BottomStart)
-                .padding(12.dp)
-                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-        ) {
-            Text(
-                "focus: $focusReport • play: ${if (playFocused) "ON" else "off"} • key: $lastKey",
-                color = Color.White,
-                fontSize = 12.sp,
             )
         }
     }
