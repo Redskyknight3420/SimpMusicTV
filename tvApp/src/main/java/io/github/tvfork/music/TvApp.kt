@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -63,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -389,6 +392,13 @@ fun TvApp(viewModel: SharedViewModel) {
     val queue by queueFlow.collectAsStateWithLifecycle()
     val menuFocus = remember { FocusRequester() }
     val playerFocus = remember { FocusRequester() }
+    // Home's scroll, kept by the shell and not by the page: Home is not composed while the player is
+    // drawn over it, and a list state of its own would start again at the top on the way back.
+    val homeListState = rememberLazyListState()
+    // The first thing on the page on screen: the bar's own Down goes to it and nowhere else. The page
+    // below the bar is what a Down from there has to reach, and left to the plain search it could find
+    // nothing — the bar stays put and the page cannot be scrolled again.
+    val pageFocus = remember { FocusRequester() }
 
     // The account last used, blank for a guest: the same value the phone app's Home header reads,
     // so the two cannot disagree about who is listening.
@@ -429,6 +439,35 @@ fun TvApp(viewModel: SharedViewModel) {
     // Bumped whenever a page that had the focus closes, so the screen behind takes it back: focus
     // held by a card that is gone leaves the D-pad with nowhere to go, and Home looks frozen.
     var focusTick by remember { mutableStateOf(0) }
+    // Leaving the player hands the focus back to Home: the player was drawn over it, so nothing on
+    // the page behind held the focus any more, and Home came back with no highlight and no card the
+    // D-pad could reach until something happened to move the focus.
+    var wasPlaying by remember { mutableStateOf(false) }
+    LaunchedEffect(showNowPlaying) {
+        if (wasPlaying && !showNowPlaying) {
+            focusTick++
+            // The bar is the one thing every section shows, so it takes the focus first: Home's own
+            // page then takes it back onto its first card, a moment later.
+            scope.launch {
+                delay(60)
+                runCatching { menuFocus.requestFocus() }
+            }
+        }
+        wasPlaying = showNowPlaying
+    }
+    // A playlist page was drawn over the section and took the focus with it when it closed, so the same
+    // happens for it: the bar takes the focus first, then Home's own first card.
+    var hadPlaylist by remember { mutableStateOf(false) }
+    LaunchedEffect(openPlaylist) {
+        if (hadPlaylist && openPlaylist == null) {
+            focusTick++
+            scope.launch {
+                delay(60)
+                runCatching { menuFocus.requestFocus() }
+            }
+        }
+        hadPlaylist = openPlaylist != null
+    }
 
     // The splash. Home's first response is what it waits for — that is the black screen the TV
     // showed at launch, now with the app's mark and a spinner on it.
@@ -586,8 +625,20 @@ fun TvApp(viewModel: SharedViewModel) {
     BackHandler(enabled = !showNowPlaying && openPlaylist != null) {
         openPlaylist = null
     }
-    BackHandler(enabled = !showNowPlaying && openPlaylist == null && section != TvSection.Home) {
+    BackHandler(enabled = !showNowPlaying && openPlaylist == null && !showAccountPage && section != TvSection.Home) {
         section = TvSection.Home
+    }
+    // The account page closes on Back like any other page, and it is registered after the three above
+    // so a Back press meets it first: leaving it with the app's own exit dropped the user straight
+    // out, while the page was asking them to choose who is listening.
+    BackHandler(enabled = showAccountPage) {
+        showAccountPage = false
+        focusTick++
+        // The page behind takes the focus back: Home's own first card, or the bar it came from.
+        scope.launch {
+            delay(60)
+            runCatching { menuFocus.requestFocus() }
+        }
     }
 
     MaterialTheme(
@@ -607,12 +658,20 @@ fun TvApp(viewModel: SharedViewModel) {
         // kept the Home page and every press moved THAT, while the page on screen could not be
         // reached at all.
         if (!showLogin) {
+            // Only the page that is on screen is composed: the player, a playlist page and the account
+            // page are drawn OVER the section, and a card of the section left composed underneath is
+            // still focusable — a press towards the edge of the player landed on a card nobody could
+            // see, and changed the music behind the user's back. Home's scroll lives in the shell, so
+            // coming back keeps its place.
+            if (!showNowPlaying && openPlaylist == null && !showAccountPage) {
             when (section) {
                 TvSection.Home ->
                     TvHomeScreen(
                         viewModel = homeViewModel,
                         menuFocus = menuFocus,
                         focusTick = focusTick,
+                        listState = homeListState,
+                        pageFocus = pageFocus,
                         onOpenContent = openContent,
                         onPlayAll = { item ->
                             item.playAllEndpoint?.let { endpoint ->
@@ -624,6 +683,7 @@ fun TvApp(viewModel: SharedViewModel) {
                 TvSection.Search ->
                     TvSearchScreen(
                         viewModel = searchViewModel,
+                        pageFocus = pageFocus,
                         onPlayTrack = playTrack,
                     )
 
@@ -635,6 +695,7 @@ fun TvApp(viewModel: SharedViewModel) {
                         // YouTube features there, and the page names the country it answered for.
                         countryCode = country.orEmpty(),
                         countryName = tvCountryName(country.orEmpty()),
+                        pageFocus = pageFocus,
                         onOpenContent = openContent,
                         onOpenCard = openCard,
                         onLogIn = {
@@ -653,6 +714,7 @@ fun TvApp(viewModel: SharedViewModel) {
                         glassBackdrop = glassBackdrop == TRUE,
                         nowPlayingPill = nowPlayingPill == TRUE,
                         themeId = themeId.orEmpty(),
+                        pageFocus = pageFocus,
                         // Painted at once as well as stored, so the pages behind the picker are
                         // already in the new colours the moment it closes.
                         onSetTheme = { id ->
@@ -690,10 +752,15 @@ fun TvApp(viewModel: SharedViewModel) {
                         onLogOut = { settingsViewModel.logOutAllYouTube() },
                     )
             }
+            }
 
-            openPlaylist?.let { page ->
+            // Not while the player is over it: its rows would still be focusable underneath, and a
+            // press at the edge of the player landed on a row nobody could see and changed the track.
+            // It is read again when the player closes — the page its own Back comes back to.
+            if (!showNowPlaying) openPlaylist?.let { page ->
                 TvPlaylistScreen(
                     page = page,
+                    pageFocus = pageFocus,
                     onBack = { openPlaylist = null },
                     onPlayTracks = { tracks, index, continuation ->
                         playPlaylist(
@@ -709,10 +776,13 @@ fun TvApp(viewModel: SharedViewModel) {
                 )
             }
 
-            if (!showNowPlaying) {
+            // Not under the account page either: the bar would still be focusable behind a page that
+            // covers it, and a press would switch the section without anything changing on screen.
+            if (!showNowPlaying && !showAccountPage) {
                 TvTopBar(
                     section = section,
                     menuFocus = menuFocus,
+                    pageFocus = pageFocus,
                     nowTitle = nowPlaying?.mediaItem?.metadata?.title.orEmpty(),
                     nowArtist = nowPlaying?.mediaItem?.metadata?.artist.orEmpty(),
                     nowArtwork = nowPlaying?.mediaItem?.metadata?.artworkUri,
@@ -907,6 +977,7 @@ private fun TvSettingsScreen(
     glassBackdrop: Boolean,
     nowPlayingPill: Boolean,
     themeId: String,
+    pageFocus: FocusRequester,
     onSetTheme: (String) -> Unit,
     onSetCountry: (String) -> Unit,
     onToggleGlassBackdrop: (Boolean) -> Unit,
@@ -929,17 +1000,20 @@ private fun TvSettingsScreen(
         delay(220)
         runCatching { firstFocus.requestFocus() }
     }
-    // A picker closed and took the focus it held with it: the page behind asks for it back, or the
-    // D-pad has nowhere to go — the rows still draw and the page still scrolls, but no press
-    // reaches any of them.
-    LaunchedEffect(showCountries, showThemes) {
-        if (!showCountries && !showThemes) {
+    // A picker or the restart dialog closed and took the focus it held with it: the page behind asks
+    // for it back, or the D-pad has nowhere to go — the rows still draw and the page still scrolls,
+    // but no press reaches any of them.
+    LaunchedEffect(showCountries, showThemes, showRestart) {
+        if (!showCountries && !showThemes && !showRestart) {
             delay(120)
             runCatching { firstFocus.requestFocus() }
         }
     }
     val signedIn = accountName.isNotBlank()
 
+    // A picker covers the page, so the rows behind it are not composed: they would still be focusable
+    // under it, and a press would move a switch nobody could see while the picker was open.
+    if (!showCountries && !showThemes) {
     LazyColumn(
         Modifier.fillMaxSize().background(SpotifyBlack),
         contentPadding = PaddingValues(start = 56.dp, end = 56.dp, top = 120.dp, bottom = 48.dp),
@@ -954,7 +1028,8 @@ private fun TvSettingsScreen(
                 title = if (signedIn) accountName else "Guest",
                 subtitle = if (signedIn) "Signed in on this TV" else "No account — listening as a guest",
                 icon = SimpIcons.Person,
-                modifier = Modifier.focusRequester(firstFocus),
+                // The page's first row, so Down from the bar comes here, then its own first focus.
+                modifier = Modifier.focusRequester(pageFocus).focusRequester(firstFocus),
                 onClick = onOpenAccount,
             )
         }
@@ -1001,7 +1076,8 @@ private fun TvSettingsScreen(
         item {
             TvSettingRow(
                 title = "Location",
-                subtitle = if (country.isBlank()) "Detected from this TV" else tvCountryName(country),
+                // A pick is asked for, not announced as something the TV did behind the user's back.
+                subtitle = if (country.isBlank()) "Select your country" else tvCountryName(country),
                 icon = SimpIcons.Search,
                 onClick = { showCountries = true },
             )
@@ -1014,6 +1090,7 @@ private fun TvSettingsScreen(
                 onClick = { openUrl("https://simpmusic.org") },
             )
         }
+    }
     }
 
     if (showCountries) {
@@ -1044,7 +1121,7 @@ private fun TvSettingsScreen(
     if (showRestart) {
         TvRestartDialog(
             countryName = tvCountryName(pendingCountry.orEmpty()),
-            currentName = if (country.isBlank()) "the detected country" else tvCountryName(country),
+            currentName = if (country.isBlank()) "the country in use" else tvCountryName(country),
             onRestart = {
                 val code = pendingCountry
                 pendingCountry = null
@@ -1446,6 +1523,7 @@ private fun TvSettingsGroupTitle(text: String) {
 private fun TvTopBar(
     section: TvSection,
     menuFocus: FocusRequester,
+    pageFocus: FocusRequester,
     nowTitle: String,
     nowArtist: String,
     nowArtwork: Any?,
@@ -1472,7 +1550,9 @@ private fun TvTopBar(
                 artwork = nowArtwork,
                 isPlaying = isPlaying,
                 onClick = onOpenNowPlaying,
-                modifier = Modifier.align(Alignment.CenterStart),
+                // Down from the bar is the page's first item, asked for by name: left to the plain
+                // search it could find nothing under the bar, and the page could not be scrolled again.
+                modifier = Modifier.align(Alignment.CenterStart).focusProperties { down = pageFocus },
             )
         }
         // NOT a focusGroup: a group swallows the arrows at its edge, so Down from the top bar
@@ -1490,7 +1570,7 @@ private fun TvTopBar(
                 label = "Home",
                 selected = section == TvSection.Home,
                 showLabel = !showNowPlayingPill,
-                modifier = Modifier.focusRequester(menuFocus),
+                modifier = Modifier.focusProperties { down = pageFocus }.focusRequester(menuFocus),
                 icon = { Icon(SimpIcons.Home, contentDescription = "Home") },
                 onClick = { onSelect(TvSection.Home) },
             )
@@ -1498,6 +1578,7 @@ private fun TvTopBar(
                 label = "Search",
                 selected = section == TvSection.Search,
                 showLabel = !showNowPlayingPill,
+                modifier = Modifier.focusProperties { down = pageFocus },
                 icon = { Icon(SimpIcons.Search, contentDescription = "Search") },
                 onClick = { onSelect(TvSection.Search) },
             )
@@ -1505,6 +1586,7 @@ private fun TvTopBar(
                 label = "Your Library",
                 selected = section == TvSection.Library,
                 showLabel = !showNowPlayingPill,
+                modifier = Modifier.focusProperties { down = pageFocus },
                 icon = { Icon(SimpIcons.LibraryMusic, contentDescription = "Your Library") },
                 onClick = { onSelect(TvSection.Library) },
             )
@@ -1512,6 +1594,7 @@ private fun TvTopBar(
                 label = "Settings",
                 selected = section == TvSection.Settings,
                 showLabel = !showNowPlayingPill,
+                modifier = Modifier.focusProperties { down = pageFocus },
                 icon = { Icon(SimpIcons.Settings, contentDescription = "Settings") },
                 onClick = { onSelect(TvSection.Settings) },
             )
@@ -1519,7 +1602,7 @@ private fun TvTopBar(
         TvProfilePill(
             accountThumbnailUrl = accountThumbnailUrl,
             onClick = onOpenAccount,
-            modifier = Modifier.align(Alignment.CenterEnd),
+            modifier = Modifier.align(Alignment.CenterEnd).focusProperties { down = pageFocus },
         )
     }
 }
@@ -1957,6 +2040,8 @@ private fun TvTopNavItem(
 private fun TvHomeScreen(
     viewModel: HomeViewModel,
     menuFocus: FocusRequester,
+    listState: LazyListState,
+    pageFocus: FocusRequester,
     onOpenContent: (Content) -> Unit,
     onPlayAll: (HomeItem) -> Unit,
     focusTick: Int = 0,
@@ -1986,13 +2071,14 @@ private fun TvHomeScreen(
 
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(bottom = 40.dp),
     ) {
         item {
             TvHero(
                 title = hero?.title.orEmpty(),
                 artwork = hero?.thumbnails?.lastOrNull()?.url,
-                modifier = Modifier.focusRequester(heroFocus),
+                modifier = Modifier.focusRequester(pageFocus).focusRequester(heroFocus),
                 onNavigateUp = { runCatching { menuFocus.requestFocus() } },
                 onClick = { hero?.let(onOpenContent) },
             )
@@ -2269,6 +2355,7 @@ private fun TvLibraryScreen(
     signedIn: Boolean,
     countryCode: String,
     countryName: String,
+    pageFocus: FocusRequester,
     onOpenContent: (Content) -> Unit,
     onOpenCard: (TvLibraryCardItem) -> Unit,
     onLogIn: () -> Unit,
@@ -2444,6 +2531,8 @@ private fun TvLibraryScreen(
                 TvFilterChip(
                     label = filter,
                     selected = selectedFilter == filter,
+                    // The first chip is the page's first thing, so Down from the bar comes here.
+                    modifier = if (filter == "Playlists") Modifier.focusRequester(pageFocus) else Modifier,
                     onClick = { selectedFilter = filter },
                 )
             }
@@ -2500,10 +2589,11 @@ private fun TvFilterChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier
+        modifier
             .height(42.dp)
             .clip(CircleShape)
             .background(if (selected) Color.White else SpotifySurface)
@@ -2566,6 +2656,7 @@ private fun TvLibraryCard(
 @Composable
 private fun TvSearchScreen(
     viewModel: SearchViewModel,
+    pageFocus: FocusRequester,
     onPlayTrack: (Track) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -2607,7 +2698,8 @@ private fun TvSearchScreen(
                     cursorBrush = SolidColor(Color.White),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { runSearch() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    // The field is the page's first thing, so Down from the bar comes here.
+                    modifier = Modifier.fillMaxWidth().focusRequester(pageFocus),
                 )
             }
             TvControlButton(onClick = { runSearch() }) {
@@ -2685,6 +2777,7 @@ private fun TvTrackRow(
 @Composable
 private fun TvPlaylistScreen(
     page: TvPlaylistRef,
+    pageFocus: FocusRequester,
     onBack: () -> Unit,
     onPlayTracks: (List<Track>, Int, String?) -> Unit,
 ) {
@@ -2734,7 +2827,7 @@ private fun TvPlaylistScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            TvControlButton(onClick = onBack) {
+            TvControlButton(onClick = onBack, modifier = Modifier.focusRequester(pageFocus)) {
                 Icon(SimpIcons.ArrowBackIosNew, contentDescription = "Back")
             }
             Text("Playlist", color = SpotifySubtext, fontSize = 18.sp)
@@ -2880,8 +2973,29 @@ private fun TvNowPlayingScreen(
     blackout: Boolean,
     onToggleBlackout: () -> Unit,
 ) {
-    BackHandler(enabled = showQueue) { onToggleQueue() }
-    BackHandler(enabled = showLyrics) { onToggleLyrics() }
+    val pageScope = rememberCoroutineScope()
+    // The queue's button, the lyrics' button and the first row of each: a panel that opens covers the
+    // controls, and a panel that closes takes the focus it held with it — so the page has to carry the
+    // focus INTO a panel and then hand it BACK. A focus left nowhere is the page where "nothing
+    // highlights and nothing can be adjusted": its rows still draw, and no press reaches any of them.
+    val queueButtonFocus = remember { FocusRequester() }
+    val lyricsButtonFocus = remember { FocusRequester() }
+    val queueFirstFocus = remember { FocusRequester() }
+    val lyricsHeaderFocus = remember { FocusRequester() }
+    BackHandler(enabled = showQueue) {
+        onToggleQueue()
+        pageScope.launch {
+            delay(80)
+            runCatching { queueButtonFocus.requestFocus() }
+        }
+    }
+    BackHandler(enabled = showLyrics) {
+        onToggleLyrics()
+        pageScope.launch {
+            delay(80)
+            runCatching { lyricsButtonFocus.requestFocus() }
+        }
+    }
     // While the page is black, Back only brings the light back: a night screen that closed the
     // player would leave the user on the page behind it, which is where they did not ask to go.
     // Registered after the two above, so it is the one a Back press meets first.
@@ -2894,8 +3008,39 @@ private fun TvNowPlayingScreen(
         // which it never did, so the jumps could not be used at all. Play/pause is one press down.
         runCatching { seekFocus.requestFocus() }
     }
+    // A panel is opened INTO, not behind: it covers the controls, so a focus kept on the button that
+    // opened it leaves the highlight where nobody can see it and the panel's own rows out of reach.
+    LaunchedEffect(showQueue) {
+        if (showQueue) {
+            delay(120)
+            runCatching { queueFirstFocus.requestFocus() }
+        }
+    }
+    LaunchedEffect(showLyrics) {
+        if (showLyrics) {
+            // After the panel has slid in (320 ms), so its header is laid out where the D-pad lands.
+            delay(360)
+            runCatching { lyricsHeaderFocus.requestFocus() }
+        }
+    }
 
-    Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(SpotifyBlack)
+            // A page whose focus is nowhere is the page where nothing highlights: a focused row that is
+            // removed — the queue closing, a panel closing, the night screen leaving — leaves the D-pad
+            // pressing into nothing. Play/pause takes the focus back by itself: it is the one control
+            // on the page that is always there, and the whole page is reachable from it again.
+            .onFocusChanged { state ->
+                if (!state.hasFocus) {
+                    pageScope.launch {
+                        delay(120)
+                        runCatching { playerFocus.requestFocus() }
+                    }
+                }
+            },
+    ) {
         // The sleeve itself, full bleed and blurred, under a dark veil: the page then shows the
         // artwork THROUGH it instead of sitting on a flat black panel — the "liquid glass" backdrop.
         // Off in Settings › Appearance, where it is flat black exactly as the page was before.
@@ -3044,10 +3189,10 @@ private fun TvNowPlayingScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                TvControlButton(onClick = onToggleQueue) {
+                TvControlButton(onClick = onToggleQueue, modifier = Modifier.focusRequester(queueButtonFocus)) {
                     Icon(SimpIcons.QueueMusic, contentDescription = "Queue")
                 }
-                TvControlButton(onClick = onToggleLyrics) {
+                TvControlButton(onClick = onToggleLyrics, modifier = Modifier.focusRequester(lyricsButtonFocus)) {
                     Icon(SimpIcons.Lyrics, contentDescription = "Lyrics")
                 }
                 // Blackout: the page goes black and the player is left running. Green while it is on,
@@ -3088,6 +3233,9 @@ private fun TvNowPlayingScreen(
                                 title = track.title,
                                 artist = track.artists?.joinToString { it.name }.orEmpty(),
                                 artwork = track.thumbnails?.lastOrNull()?.url,
+                                // The first row takes the focus as the panel opens, so the D-pad
+                                // lands inside the queue and not on the page behind it.
+                                modifier = if (index == 0) Modifier.focusRequester(queueFirstFocus) else Modifier,
                                 onClick = { onQueueItem(index) },
                             )
                         }
@@ -3122,7 +3270,25 @@ private fun TvNowPlayingScreen(
                     .background(SpotifyBackground)
                     .padding(horizontal = 48.dp, vertical = 18.dp),
             ) {
-                Text("Lyrics", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                // The panel's own header takes the focus when it opens: the panel covers the controls
+                // below it, so this is the one place in it that is lit without hunting, and Down from
+                // here walks the lines themselves — every one of them still seeks on OK.
+                var lyricsHeaderFocused by remember { mutableStateOf(false) }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (lyricsHeaderFocused) SpotifySurfaceHover else Color.Transparent)
+                        .border(
+                            if (lyricsHeaderFocused) 2.dp else 0.dp,
+                            if (lyricsHeaderFocused) Color.White else Color.Transparent,
+                            RoundedCornerShape(8.dp),
+                        ).onFocusChanged { lyricsHeaderFocused = it.isFocused }
+                        .focusRequester(lyricsHeaderFocus)
+                        .focusable()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Lyrics", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
                 Spacer(Modifier.height(10.dp))
                 if (lyricsData == null) {
                     Text("No lyrics for this song", color = SpotifySubtext, fontSize = 16.sp)
@@ -3195,10 +3361,11 @@ private fun TvQueueRow(
     artist: String,
     artwork: String?,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .height(58.dp)
             .clip(RoundedCornerShape(6.dp))
@@ -3238,12 +3405,13 @@ private fun TvQueueRow(
 private fun TvControlButton(
     onClick: () -> Unit,
     size: androidx.compose.ui.unit.Dp = 52.dp,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "controlFocus")
     Box(
-        Modifier
+        modifier
             .size(size)
             .graphicsLayer {
                 scaleX = scale
