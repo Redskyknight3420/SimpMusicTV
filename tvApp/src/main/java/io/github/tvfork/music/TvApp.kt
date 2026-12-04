@@ -2,6 +2,7 @@ package io.github.tvfork.music
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -53,6 +54,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -911,7 +913,7 @@ fun TvApp(viewModel: SharedViewModel) {
 
 /**
  * What the TV shows while the app is starting, in place of the black screen it used to: the app's own
- * mark — the note in a play shape, the very vector the launcher tile carries — the name, and a spinner
+ * mark — the equaliser and the ring, the very vector the launcher tile carries — the name, and a spinner
  * that says the wait is the app's and not the box's.
  */
 @Composable
@@ -920,14 +922,14 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
         modifier.fillMaxSize().background(SpotifyBlack),
         contentAlignment = Alignment.Center,
     ) {
-        // A soft bloom of the mark's own colour behind it, so the first screen has a light in it
-        // instead of being the same flat black the app used to open on.
+        // A soft red bloom behind the mark, the colour the mark itself is drawn in, so the first screen
+        // has a light in it instead of being the same flat black the app used to open on.
         Box(
             Modifier
                 .size(620.dp)
                 .background(
                     Brush.radialGradient(
-                        listOf(Color(0xFF35D6E8).copy(alpha = 0.18f), Color.Transparent),
+                        listOf(Color(0xFFFF2A2A).copy(alpha = 0.20f), Color.Transparent),
                     ),
                 ),
         )
@@ -2799,6 +2801,21 @@ private fun TvPlaylistScreen(
     // describes what is actually playing.
     var startedShuffled by remember(page) { mutableStateOf(false) }
     val playAllFocus = remember { FocusRequester() }
+    // The songs' own scroll. Once the list is scrolled, the sleeve, the name and the buttons shrink
+    // and rise a little, giving the songs the room the header took; back at the top they return. The
+    // reading comes from the list's scroll position and not from its height, so a header shrinking
+    // under the list cannot then scroll it back the other way against itself.
+    val listState = rememberLazyListState()
+    val scrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        }
+    }
+    val artworkSize by animateDpAsState(if (scrolled) 100.dp else 180.dp, label = "playlistArtwork")
+    val headerTop by animateDpAsState(if (scrolled) 10.dp else 22.dp, label = "playlistHeaderTop")
+    val titleSize by animateFloatAsState(if (scrolled) 22f else 32f, label = "playlistTitle")
+    val buttonsTop by animateDpAsState(if (scrolled) 8.dp else 16.dp, label = "playlistButtons")
+    val listTop by animateDpAsState(if (scrolled) 8.dp else 18.dp, label = "playlistListTop")
 
     LaunchedEffect(Unit) {
         delay(180)
@@ -2842,7 +2859,7 @@ private fun TvPlaylistScreen(
             Text("Playlist", color = SpotifySubtext, fontSize = 18.sp)
         }
         Row(
-            Modifier.fillMaxWidth().padding(top = 22.dp),
+            Modifier.fillMaxWidth().padding(top = headerTop),
             horizontalArrangement = Arrangement.spacedBy(28.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
@@ -2850,13 +2867,13 @@ private fun TvPlaylistScreen(
                 model = page.artwork,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.size(180.dp).clip(RoundedCornerShape(4.dp)),
+                modifier = Modifier.size(artworkSize).clip(RoundedCornerShape(4.dp)),
             )
             Column(Modifier.padding(bottom = 8.dp)) {
                 Text(
                     page.title,
                     color = Color.White,
-                    fontSize = 32.sp,
+                    fontSize = titleSize.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -2876,7 +2893,7 @@ private fun TvPlaylistScreen(
                 // plain button beside it. Both filled read as two equal choices, when only one of
                 // them says how the queue that is playing was built.
                 Row(
-                    Modifier.padding(top = 16.dp),
+                    Modifier.padding(top = buttonsTop),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2922,7 +2939,7 @@ private fun TvPlaylistScreen(
                 }
             }
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(listTop))
         when {
             loading ->
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -2935,6 +2952,7 @@ private fun TvPlaylistScreen(
             else ->
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
+                    state = listState,
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -3010,6 +3028,17 @@ private fun TvNowPlayingScreen(
     // Registered after the two above, so it is the one a Back press meets first.
     BackHandler(enabled = blackout) { onToggleBlackout() }
     val seekFocus = remember { FocusRequester() }
+    // Every control of the page, each one linked to its neighbours BY NAME rather than left to the
+    // D-pad's own search: a search that finds nothing leaves the press dead, and on a page laid out
+    // as this one is — a bar, a row of controls and a tray inside it — that is what "cannot scroll to
+    // anything" was. The links say exactly where each arrow goes, so none of them can be lost.
+    val backFocus = remember { FocusRequester() }
+    val heartFocus = remember { FocusRequester() }
+    val shuffleFocus = remember { FocusRequester() }
+    val previousFocus = remember { FocusRequester() }
+    val nextFocus = remember { FocusRequester() }
+    val repeatFocus = remember { FocusRequester() }
+    val blackoutFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(160)
         // The BAR takes the focus, not the play button: Left and Right on it are the ten-second
@@ -3084,7 +3113,11 @@ private fun TvNowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                TvControlButton(onClick = onBack) {
+                TvControlButton(
+                    onClick = onBack,
+                    modifier =
+                        Modifier.focusRequester(backFocus).focusProperties { down = seekFocus },
+                ) {
                     Icon(SimpIcons.ArrowBackIosNew, contentDescription = "Back")
                 }
                 Text("SimpMusic", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -3132,7 +3165,12 @@ private fun TvNowPlayingScreen(
                 current = current,
                 total = total,
                 onSeek = onSeek,
-                modifier = Modifier.fillMaxWidth().focusRequester(seekFocus),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .focusRequester(seekFocus)
+                        // Down is the transport, named: the bar's own Left and Right stay the jumps.
+                        .focusProperties { down = playerFocus },
             )
             Row(
                 Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -3146,7 +3184,17 @@ private fun TvNowPlayingScreen(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TvControlButton(onClick = onToggleLike) {
+                // The heart, and from it: Right walks the tray, Up the bar.
+                TvControlButton(
+                    onClick = onToggleLike,
+                    modifier =
+                        Modifier
+                            .focusRequester(heartFocus)
+                            .focusProperties {
+                                up = seekFocus
+                                right = shuffleFocus
+                            },
+                ) {
                     Icon(
                         if (isLiked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
                         contentDescription = "Like",
@@ -3159,23 +3207,43 @@ private fun TvNowPlayingScreen(
                         .clip(CircleShape)
                         // The transport's own tray, drawn in the theme's surface rather than a fixed grey:
                         // a grey disc left on a navy or amber page is a piece of another theme.
-                        //
-                        // NOT a focusGroup: a group swallows the arrows at its edge, so from the play
-                        // button the heart on its left, the queue on its right and the bar above it
-                        // could not be reached at all — the D-pad stayed on the transport for ever.
                         .background(SpotifySurface)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TvControlButton(onClick = onShuffle, size = 42.dp) {
+                    // Each of the five is linked both ways: the arrows walk the tray, leave it for
+                    // the heart on the left and the queue on the right, and Up reaches the bar.
+                    TvControlButton(
+                        onClick = onShuffle,
+                        size = 42.dp,
+                        modifier =
+                            Modifier
+                                .focusRequester(shuffleFocus)
+                                .focusProperties {
+                                    up = seekFocus
+                                    left = heartFocus
+                                    right = previousFocus
+                                },
+                    ) {
                         Icon(
                             SimpIcons.Shuffle,
                             contentDescription = "Shuffle",
                             tint = if (isShuffle) SpotifyGreen else Color.White,
                         )
                     }
-                    TvControlButton(onClick = onPrevious, size = 42.dp) {
+                    TvControlButton(
+                        onClick = onPrevious,
+                        size = 42.dp,
+                        modifier =
+                            Modifier
+                                .focusRequester(previousFocus)
+                                .focusProperties {
+                                    up = seekFocus
+                                    left = shuffleFocus
+                                    right = playerFocus
+                                },
+                    ) {
                         Icon(SimpIcons.SkipPrevious, contentDescription = "Previous")
                     }
                     Box(
@@ -3184,7 +3252,11 @@ private fun TvNowPlayingScreen(
                             .clip(CircleShape)
                             .background(Color.White)
                             .focusRequester(playerFocus)
-                            .clickable(onClick = onPlayPause),
+                            .focusProperties {
+                                up = seekFocus
+                                left = previousFocus
+                                right = nextFocus
+                            }.clickable(onClick = onPlayPause),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -3193,23 +3265,74 @@ private fun TvNowPlayingScreen(
                             tint = Color.Black,
                         )
                     }
-                    TvControlButton(onClick = onNext, size = 42.dp) {
+                    TvControlButton(
+                        onClick = onNext,
+                        size = 42.dp,
+                        modifier =
+                            Modifier
+                                .focusRequester(nextFocus)
+                                .focusProperties {
+                                    up = seekFocus
+                                    left = playerFocus
+                                    right = repeatFocus
+                                },
+                    ) {
                         Icon(SimpIcons.SkipNext, contentDescription = "Next")
                     }
-                    TvControlButton(onClick = onRepeat, size = 42.dp) {
+                    TvControlButton(
+                        onClick = onRepeat,
+                        size = 42.dp,
+                        modifier =
+                            Modifier
+                                .focusRequester(repeatFocus)
+                                .focusProperties {
+                                    up = seekFocus
+                                    left = nextFocus
+                                    right = queueButtonFocus
+                                },
+                    ) {
                         Icon(SimpIcons.Repeat, contentDescription = "Repeat")
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                TvControlButton(onClick = onToggleQueue, modifier = Modifier.focusRequester(queueButtonFocus)) {
+                TvControlButton(
+                    onClick = onToggleQueue,
+                    modifier =
+                        Modifier
+                            .focusRequester(queueButtonFocus)
+                            .focusProperties {
+                                up = seekFocus
+                                left = repeatFocus
+                                right = lyricsButtonFocus
+                            },
+                ) {
                     Icon(SimpIcons.QueueMusic, contentDescription = "Queue")
                 }
-                TvControlButton(onClick = onToggleLyrics, modifier = Modifier.focusRequester(lyricsButtonFocus)) {
+                TvControlButton(
+                    onClick = onToggleLyrics,
+                    modifier =
+                        Modifier
+                            .focusRequester(lyricsButtonFocus)
+                            .focusProperties {
+                                up = seekFocus
+                                left = queueButtonFocus
+                                right = blackoutFocus
+                            },
+                ) {
                     Icon(SimpIcons.Lyrics, contentDescription = "Lyrics")
                 }
                 // Blackout: the page goes black and the player is left running. Lit in the theme's accent
                 // while it is on, the same way a lit shuffle marks itself beside it.
-                TvControlButton(onClick = onToggleBlackout) {
+                TvControlButton(
+                    onClick = onToggleBlackout,
+                    modifier =
+                        Modifier
+                            .focusRequester(blackoutFocus)
+                            .focusProperties {
+                                up = seekFocus
+                                left = lyricsButtonFocus
+                            },
+                ) {
                     Icon(
                         SimpIcons.DarkMode,
                         contentDescription = "Blackout",
