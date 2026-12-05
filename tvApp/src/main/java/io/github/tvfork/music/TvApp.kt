@@ -72,8 +72,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.rememberNavController
 import coil3.compose.AsyncImage
 import com.maxrave.common.Config
+import com.maxrave.domain.manager.DataStoreManager
+import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
 import com.maxrave.domain.data.model.browse.album.Track
 import com.maxrave.domain.data.model.home.Content
 import com.maxrave.domain.data.model.home.HomeItem
@@ -88,21 +91,38 @@ import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.toTrack
 import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
+import com.maxrave.simpmusic.ui.icon.AutoGraph
 import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
+import com.maxrave.simpmusic.ui.icon.Groups
 import com.maxrave.simpmusic.ui.icon.Home
+import com.maxrave.simpmusic.ui.icon.Insights
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
 import com.maxrave.simpmusic.ui.icon.Lyrics
+import com.maxrave.simpmusic.ui.icon.Notifications
 import com.maxrave.simpmusic.ui.icon.Pause
 import com.maxrave.simpmusic.ui.icon.Person
 import com.maxrave.simpmusic.ui.icon.PlayArrow
 import com.maxrave.simpmusic.ui.icon.QueueMusic
+import com.maxrave.simpmusic.ui.icon.ReceiptLong
 import com.maxrave.simpmusic.ui.icon.Repeat
 import com.maxrave.simpmusic.ui.icon.Search
+import com.maxrave.simpmusic.ui.icon.Sensors
+import com.maxrave.simpmusic.ui.icon.Settings
 import com.maxrave.simpmusic.ui.icon.Shuffle
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.icon.SkipNext
 import com.maxrave.simpmusic.ui.icon.SkipPrevious
+import com.maxrave.simpmusic.ui.navigation.destination.home.AnalyticsDestination
+import com.maxrave.simpmusic.ui.navigation.destination.home.ListenTogetherDestination
+import com.maxrave.simpmusic.ui.navigation.destination.home.NotificationDestination
+import com.maxrave.simpmusic.ui.navigation.destination.home.RadioBuilderDestination
+import com.maxrave.simpmusic.ui.navigation.destination.home.SettingsDestination
+import com.maxrave.simpmusic.ui.navigation.destination.home.WrappedDestination
+import com.maxrave.simpmusic.ui.navigation.destination.library.MixForYouDestination
+import com.maxrave.simpmusic.ui.navigation.destination.list.AlbumDestination
+import com.maxrave.simpmusic.ui.navigation.destination.list.ArtistDestination
+import com.maxrave.simpmusic.ui.navigation.destination.list.PodcastDestination
 import com.maxrave.simpmusic.viewModel.HomeViewModel
 import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
 import com.maxrave.simpmusic.viewModel.SearchViewModel
@@ -141,6 +161,15 @@ fun TvApp(viewModel: SharedViewModel) {
     var showQueue by rememberSaveable { mutableStateOf(false) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var playlistContent by remember { mutableStateOf<Content?>(null) }
+    val phoneNavController = rememberNavController()
+    var phoneOpen by rememberSaveable { mutableStateOf(false) }
+    var phoneStart by remember { mutableStateOf<Any>(SettingsDestination) }
+    // Same gates as the phone's tabs: Analytics and Wrapped need local tracking, Mix for you a YouTube sign-in.
+    val isLocalTracking by viewModel.getLocalTrackingEnabled().collectAsStateWithLifecycle(DataStoreManager.FALSE)
+    val isYouTubeLoggedIn by viewModel.getYouTubeLoggedIn().collectAsStateWithLifecycle(DataStoreManager.FALSE)
+    val showAnalytics = isLocalTracking == TRUE
+    val showMixForYou = isYouTubeLoggedIn == TRUE
+
 
     val nowPlaying by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
@@ -168,11 +197,22 @@ fun TvApp(viewModel: SharedViewModel) {
         showNowPlaying = true
     }
 
+    // Phone pages (album, artist, podcast, settings...) open over the TV shell through the phone's
+    // own routes. Mirrors HomeContentCard: a UC id is an artist, MPSP a podcast, another browse id an album.
+    val openPhonePage: (Any) -> Unit = { destination ->
+        phoneStart = destination
+        phoneNavController.navigate(destination)
+        phoneOpen = true
+    }
+
     val openContent: (Content) -> Unit = { content ->
-        if (content.videoId != null) {
-            playTrack(content.toTrack())
-        } else {
-            playlistContent = content
+        val browseId = content.browseId
+        when {
+            content.videoId != null -> playTrack(content.toTrack())
+            browseId != null && browseId.startsWith("UC") -> openPhonePage(ArtistDestination(channelId = browseId))
+            browseId != null && browseId.startsWith("MPSP") -> openPhonePage(PodcastDestination(podcastId = browseId))
+            browseId != null && content.playlistId == null -> openPhonePage(AlbumDestination(browseId = browseId))
+            else -> playlistContent = content
         }
     }
 
@@ -206,7 +246,11 @@ fun TvApp(viewModel: SharedViewModel) {
         showLyrics = false
         showNowPlaying = false
     }
-    BackHandler(enabled = !showNowPlaying && playlistContent != null) {
+    // A phone page sits over everything else; Back closes it before the TV shell's own pages.
+    BackHandler(enabled = !showNowPlaying && phoneOpen) {
+        if (!phoneNavController.popBackStack()) phoneOpen = false
+    }
+    BackHandler(enabled = !showNowPlaying && !phoneOpen && playlistContent != null) {
         playlistContent = null
     }
     BackHandler(enabled = !showNowPlaying && playlistContent == null && section != TvSection.Home) {
@@ -251,6 +295,15 @@ fun TvApp(viewModel: SharedViewModel) {
                     )
             }
 
+            if (phoneOpen) {
+                Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
+                    TvPhoneScreens(
+                        navController = phoneNavController,
+                        startDestination = phoneStart,
+                    )
+                }
+            }
+
             playlistContent?.let { content ->
                 TvPlaylistScreen(
                     content = content,
@@ -267,7 +320,7 @@ fun TvApp(viewModel: SharedViewModel) {
                 )
             }
 
-            if (!showNowPlaying) {
+            if (!showNowPlaying && !phoneOpen) {
                 TvTopBar(
                     section = section,
                     menuFocus = menuFocus,
@@ -281,6 +334,9 @@ fun TvApp(viewModel: SharedViewModel) {
                         section = it
                     },
                     onOpenNowPlaying = { showNowPlaying = true },
+                    showAnalytics = showAnalytics,
+                    showMixForYou = showMixForYou,
+                    onOpenPhonePage = openPhonePage,
                 )
             }
 
@@ -338,54 +394,116 @@ private fun TvTopBar(
     nowArtwork: Any?,
     hasNowPlaying: Boolean,
     isPlaying: Boolean,
+    showAnalytics: Boolean,
+    showMixForYou: Boolean,
     onSelect: (TvSection) -> Unit,
     onOpenNowPlaying: () -> Unit,
+    onOpenPhonePage: (Any) -> Unit,
 ) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(78.dp)
-            .background(SpotifyBlack)
-            .padding(horizontal = 40.dp),
-    ) {
-        if (hasNowPlaying) {
-            TvNowPlayingPill(
-                title = nowTitle,
-                artist = nowArtist,
-                artwork = nowArtwork,
-                isPlaying = isPlaying,
-                onClick = onOpenNowPlaying,
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
+    Column(Modifier.fillMaxWidth().background(SpotifyBlack)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(78.dp)
+                .padding(horizontal = 40.dp),
+        ) {
+            if (hasNowPlaying) {
+                TvNowPlayingPill(
+                    title = nowTitle,
+                    artist = nowArtist,
+                    artwork = nowArtwork,
+                    isPlaying = isPlaying,
+                    onClick = onOpenNowPlaying,
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+            }
+            Row(
+                Modifier.align(Alignment.Center).focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TvTopNavItem(
+                    label = "Home",
+                    selected = section == TvSection.Home,
+                    modifier = Modifier.focusRequester(menuFocus),
+                    icon = { Icon(SimpIcons.Home, contentDescription = null) },
+                    onClick = { onSelect(TvSection.Home) },
+                )
+                TvTopNavItem(
+                    label = "Search",
+                    selected = section == TvSection.Search,
+                    icon = { Icon(SimpIcons.Search, contentDescription = null) },
+                    onClick = { onSelect(TvSection.Search) },
+                )
+                TvTopNavItem(
+                    label = "Your Library",
+                    selected = section == TvSection.Library,
+                    icon = { Icon(SimpIcons.LibraryMusic, contentDescription = null) },
+                    onClick = { onSelect(TvSection.Library) },
+                )
+            }
+            TvProfilePill(Modifier.align(Alignment.CenterEnd))
         }
+        // The rest of the phone's features, opened over the TV shell through the phone's own routes.
+        // Analytics and Wrapped need local tracking; Mix for you needs a YouTube sign-in, as on the phone.
         Row(
-            Modifier.align(Alignment.Center).focusGroup(),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            Modifier
+                .fillMaxWidth()
+                .focusGroup()
+                .padding(horizontal = 40.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (showMixForYou) {
+                TvTopNavItem(
+                    label = "Mix for you",
+                    selected = false,
+                    icon = { Icon(SimpIcons.AutoGraph, contentDescription = null) },
+                    onClick = { onOpenPhonePage(MixForYouDestination) },
+                )
+            }
+            if (showAnalytics) {
+                TvTopNavItem(
+                    label = "Analytics",
+                    selected = false,
+                    icon = { Icon(SimpIcons.Insights, contentDescription = null) },
+                    onClick = { onOpenPhonePage(AnalyticsDestination) },
+                )
+                TvTopNavItem(
+                    label = "Wrapped",
+                    selected = false,
+                    icon = { Icon(SimpIcons.ReceiptLong, contentDescription = null) },
+                    onClick = { onOpenPhonePage(WrappedDestination) },
+                )
+            }
             TvTopNavItem(
-                label = "Home",
-                selected = section == TvSection.Home,
-                modifier = Modifier.focusRequester(menuFocus),
-                icon = { Icon(SimpIcons.Home, contentDescription = null) },
-                onClick = { onSelect(TvSection.Home) },
+                label = "Radio",
+                selected = false,
+                icon = { Icon(SimpIcons.Sensors, contentDescription = null) },
+                onClick = { onOpenPhonePage(RadioBuilderDestination) },
             )
             TvTopNavItem(
-                label = "Search",
-                selected = section == TvSection.Search,
-                icon = { Icon(SimpIcons.Search, contentDescription = null) },
-                onClick = { onSelect(TvSection.Search) },
+                label = "Listen Together",
+                selected = false,
+                icon = { Icon(SimpIcons.Groups, contentDescription = null) },
+                onClick = { onOpenPhonePage(ListenTogetherDestination) },
             )
             TvTopNavItem(
-                label = "Your Library",
-                selected = section == TvSection.Library,
-                icon = { Icon(SimpIcons.LibraryMusic, contentDescription = null) },
-                onClick = { onSelect(TvSection.Library) },
+                label = "Notifications",
+                selected = false,
+                icon = { Icon(SimpIcons.Notifications, contentDescription = null) },
+                onClick = { onOpenPhonePage(NotificationDestination) },
+            )
+            TvTopNavItem(
+                label = "Settings",
+                selected = false,
+                icon = { Icon(SimpIcons.Settings, contentDescription = null) },
+                onClick = { onOpenPhonePage(SettingsDestination) },
             )
         }
-        TvProfilePill(Modifier.align(Alignment.CenterEnd))
     }
 }
+
 
 @Composable
 private fun TvNowPlayingPill(
