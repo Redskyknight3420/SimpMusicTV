@@ -72,10 +72,32 @@ jobs:
           echo "BUILD_TOOL_VERSION=$BUILD_TOOL_VERSION" >> $GITHUB_ENV
           echo Last build tool version is: $BUILD_TOOL_VERSION
 
+      # A fork carries no signing key, and a secret cannot be asked for in an `if:` — it is not
+      # available there. It is read by a step instead, whose answer decides the two below: without a
+      # key, signing failed on an input it was never given, and the job went red for a build that is
+      # fine. Add the four as repository secrets to get a signed APK: SIGNING_KEY (the keystore,
+      # base64), ALIAS, KEY_STORE_PASSWORD and KEY_PASSWORD.
+      - name: Check the signing secrets
+        id: signing_key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_KEY" ] && [ -n "$ALIAS" ] && [ -n "$KEY_STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SIGNING_KEY, ALIAS, KEY_STORE_PASSWORD and KEY_PASSWORD are not all set: the APK is published unsigned."
+          fi
+
       # A pull request from a fork gets no secrets, so it only checks that the APK builds.
       - uses: kevin-david/zipalign-sign-android-release@v2
         id: sign_app
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: >-
+          steps.signing_key.outputs.available == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           releaseDirectory: androidApp/build/outputs/apk/release
           signingKeyBase64: ${{ secrets.SIGNING_KEY }}
@@ -92,6 +114,16 @@ jobs:
         with:
           name: app
           path: androidApp/build/outputs/apk/release/*-signed.apk
+
+      # Without a signing key the release APK is still built: it is uploaded unsigned, which is what a
+      # fork can build and test at all — the step above would otherwise leave the job with no APK.
+      - name: Upload APK (unsigned)
+        if: steps.signing_key.outputs.available != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-unsigned
+          path: androidApp/build/outputs/apk/release/*.apk
+          if-no-files-found: error
 
   # SimpMusic for vivo (vivoAndroidApp, com.spotify.music), same Full build as above.
   build-vivo:
@@ -144,10 +176,29 @@ jobs:
           echo "BUILD_TOOL_VERSION=$BUILD_TOOL_VERSION" >> $GITHUB_ENV
           echo Last build tool version is: $BUILD_TOOL_VERSION
 
+      # The same four secrets as the job above, read the same way: a fork has none, and a secret
+      # cannot be asked for in an `if:`.
+      - name: Check the signing secrets
+        id: signing_key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_KEY" ] && [ -n "$ALIAS" ] && [ -n "$KEY_STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SIGNING_KEY, ALIAS, KEY_STORE_PASSWORD and KEY_PASSWORD are not all set: the APK is published unsigned."
+          fi
+
       # A pull request from a fork gets no secrets, so it only checks that the APK builds.
       - uses: kevin-david/zipalign-sign-android-release@v2
         id: sign_app
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: >-
+          steps.signing_key.outputs.available == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           releaseDirectory: vivoAndroidApp/build/outputs/apk/release
           signingKeyBase64: ${{ secrets.SIGNING_KEY }}
@@ -164,3 +215,11 @@ jobs:
         with:
           name: app-vivo
           path: vivoAndroidApp/build/outputs/apk/release/*-signed.apk
+
+      - name: Upload APK (unsigned)
+        if: steps.signing_key.outputs.available != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-vivo-unsigned
+          path: vivoAndroidApp/build/outputs/apk/release/*.apk
+          if-no-files-found: error

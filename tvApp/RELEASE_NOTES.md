@@ -33,5 +33,5 @@ D-pad alone reaches every page, every card and every control, and each of them d
 
 1. On the Shield, allow apps from outside the store: **Settings › Device preferences › Security &
    restrictions › Unknown sources**.
-2. Copy `SimpMusic-TV-1.0.0.apk` to the TV (or open this release page on the TV) and install it.
+2. Copy `SimpMusic-TV-1.0.0-rc1.apk` to the TV (or open this release page on the TV) and install it.
 3. Open **SimpMusic TV**, and use the remote: the menu is at the top, and Down from it is the page.
