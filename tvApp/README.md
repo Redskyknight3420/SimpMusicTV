@@ -25,7 +25,11 @@ lyrics, downloads, equalizer, Listen Together, Wrapped, comments, settings and t
    - A Full build uses `-PisFullBuild=true` and reads its own keys from `local.properties`
      (`SENTRY_DSN`, `LASTFM_API_KEY`, `LASTFM_SECRET`, `DISCORD_CLIENT_ID`), like the phone app.
 
-3. Install: `adb connect <tv-ip>` then `adb install -r tvApp/build/outputs/apk/debug/<file>.apk`
+3. Publish a version: push, run **Release Android TV APK**, and the workflow builds the APK and puts
+   it on this repository's Releases as `v1.0.0`, with `tvApp/RELEASE_NOTES.md` as the description.
+   Bump `versionName` in `tvApp/build.gradle.kts` (and the workflow's tag and file name) first.
+
+4. Install: `adb connect <tv-ip>` then `adb install -r tvApp/build/outputs/apk/debug/<file>.apk`
 
 ## Check on a real TV
 

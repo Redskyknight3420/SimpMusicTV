@@ -32,7 +32,9 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.2.0"
+        // The first build that somewhat works: every page is reachable with the D-pad and every
+        // control on them does something.
+        versionName = "1.0.0"
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         }
@@ -50,10 +52,10 @@ android {
             // R8 stays off until keep rules for the full Compose UI have been tested.
             isMinifyEnabled = false
         }
-        debug {
-            applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev"
-        }
+        // Debug carries the SAME id and name as the release build, with no ".dev" suffix on either.
+        // The 1.0.0 APK everyone installs is this build, because it is the signed one — an id of
+        // its own would have left every user's account and settings behind the day a signed release
+        // arrived, and the two would have sat on the TV as two different apps.
     }
 
     compileOptions {
