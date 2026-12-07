@@ -1,42 +1,97 @@
 name: Release Android TV APK
 
+# Publishes the APK a "Build Android TV APK" run already produced, instead of building it again: the
+# release candidate is then the very binary that run built and that was tested, and the release itself
+# takes a minute rather than ten. The APK is NOT rebuilt here, so the notes name the run and the
+# commit it came from — nothing else in the release records which source is inside it.
 on:
   workflow_dispatch:
+    inputs:
+      run_number:
+        description: "The Build Android TV APK run the released APK comes from"
+        required: true
+        default: "31"
+      tag:
+        description: "The tag the release is published under"
+        required: true
+        default: "v1.0.0-rc1"
+      prerelease:
+        description: "Mark the release as a release candidate"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
+  # Read for `gh run list`, `gh run view` and `gh run download`: the APK lives in another run's
+  # artifact, which only a token that may read Actions can fetch.
+  actions: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      # Only the release notes are read from the repository: the APK comes from the run above, so
+      # there is nothing to build and no submodule to fetch. Editing the notes and dispatching this
+      # again republishes the same tag with the notes as they then read.
       - uses: actions/checkout@v6
-        with:
-          submodules: 'recursive'
-      - uses: actions/setup-java@v4
-        with:
-          java-version: 21
-          distribution: "microsoft"
-          cache: 'gradle'
-      - name: Build APK (FOSS)
-        run: ./gradlew :tvApp:assembleDebug -PisFullBuild=false
-      - name: Name the APK
-        run: cp "$(ls tvApp/build/outputs/apk/debug/*.apk | head -n1)" SimpMusic-TV-1.0.0.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SimpMusic-TV-1.0.0
-          path: SimpMusic-TV-1.0.0.apk
-      # Published by the runner's own gh rather than an action from elsewhere: the release is the
-      # repository's, so the token the workflow already has is all it takes.
+
+      - name: Find the run and download its APK
+        id: apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ inputs.run_number }}
+        run: |
+          case "$RUN_NUMBER" in
+            ''|*[!0-9]*)
+              echo "::error::run_number must be the number of a Build Android TV APK run, not '$RUN_NUMBER'."
+              exit 1
+              ;;
+          esac
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow tv.yml --limit 100 \
+            --json databaseId,number --jq ".[] | select(.number == $RUN_NUMBER) | .databaseId" | head -n 1)
+          if [ -z "$run_id" ]; then
+            echo "::error::Build Android TV APK has no run number $RUN_NUMBER."
+            exit 1
+          fi
+          sha=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name tv-debug-apk --dir apk
+          apk=$(find apk -name '*.apk' | head -n 1)
+          if [ -z "$apk" ]; then
+            echo "::error::Run $RUN_NUMBER has no APK in its tv-debug-apk artifact."
+            exit 1
+          fi
+          # Named for the release rather than after the module: the artifact holds the module's own
+          # file name, and "tvApp-debug.apk" is not what the notes tell the user to copy to the TV.
+          mv "$apk" SimpMusic-TV-1.0.0-rc1.apk
+          ls -l SimpMusic-TV-1.0.0-rc1.apk
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          RUN_NUMBER: ${{ inputs.run_number }}
+          SHA: ${{ steps.apk.outputs.sha }}
         run: |
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release edit v1.0.0 --notes-file tvApp/RELEASE_NOTES.md
-            gh release upload v1.0.0 SimpMusic-TV-1.0.0.apk --clobber
+          {
+            cat tvApp/RELEASE_NOTES.md
+            printf '\n---\n\nThis APK is the artifact of **Build Android TV APK #%s**, built from commit `%s`. It is published as it was built, not rebuilt for this release.\n' \
+              "$RUN_NUMBER" "$SHA"
+          } > notes.md
+          # A release candidate is marked as one: GitHub never calls a pre-release "the latest", so a
+          # debug build is not put in front of every visitor as the finished app.
+          flags=""
+          if [ "$PRERELEASE" = "true" ]; then
+            flags="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "SimpMusic TV 1.0.0 — first release candidate" \
+              --notes-file notes.md $flags
+            gh release upload "$TAG" SimpMusic-TV-1.0.0-rc1.apk --clobber
           else
-            gh release create v1.0.0 SimpMusic-TV-1.0.0.apk \
-              --title "SimpMusic TV 1.0.0" \
-              --notes-file tvApp/RELEASE_NOTES.md
+            gh release create "$TAG" SimpMusic-TV-1.0.0-rc1.apk \
+              --title "SimpMusic TV 1.0.0 — first release candidate" \
+              --notes-file notes.md $flags
           fi
