@@ -101,6 +101,7 @@ import com.maxrave.domain.data.model.home.HomeItem
 import com.maxrave.domain.data.model.searchResult.songs.SongsResult
 import com.maxrave.domain.data.model.searchResult.albums.AlbumsResult
 import com.maxrave.domain.data.model.searchResult.artists.ArtistsResult
+import com.maxrave.domain.data.model.searchResult.videos.VideosResult
 import com.maxrave.domain.data.model.streams.TimeLine
 import com.maxrave.domain.data.model.streams.YouTubeWatchEndpoint
 import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
@@ -114,8 +115,10 @@ import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.repository.SongRepository
 import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.toTrack
+import com.maxrave.simpmusic.expect.ui.MediaPlayerViewWithSubtitle
 import com.maxrave.simpmusic.expect.ui.PlatformWebView
 import com.maxrave.simpmusic.expect.ui.createWebViewCookieManager
+import com.maxrave.simpmusic.expect.ui.rememberVideoAspectRatio
 import com.maxrave.simpmusic.expect.ui.rememberWebViewState
 import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.icon.Add
@@ -421,6 +424,9 @@ fun TvApp(viewModel: SharedViewModel) {
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
     val timeline by viewModel.timeline.collectAsStateWithLifecycle()
     val screenData by viewModel.nowPlayingScreenData.collectAsStateWithLifecycle()
+    // Whether the app is to play video instead of audio: the player page draws the picture when the
+    // track IS a video and this is on. Settings › YouTube writes the same value.
+    val videoMode by viewModel.getVideo.collectAsStateWithLifecycle()
     val queueFlow = remember(viewModel) { viewModel.getQueueDataState() }
     val queue by queueFlow.collectAsStateWithLifecycle()
     val menuFocus = remember { FocusRequester() }
@@ -598,6 +604,28 @@ fun TvApp(viewModel: SharedViewModel) {
                 ),
             )
             handler.loadMediaItem(track, Config.SONG_CLICK)
+        }
+        showNowPlaying = true
+    }
+
+    // A music video: the same route as a song, but the item is loaded as a VIDEO, and the app's own
+    // "watch video instead of audio" setting is written FIRST — the stream is chosen from it while the
+    // item loads, so a video pressed while it is off would come back as audio only. It stays on, as it
+    // does on the phone, until Settings › YouTube turns it back off.
+    val playVideo: (Track) -> Unit = { track ->
+        scope.launch {
+            dataStoreManager.setWatchVideoInsteadOfPlayingAudio(true)
+            handler.reset()
+            handler.setQueueData(
+                QueueData.Data(
+                    listTracks = arrayListOf(track),
+                    firstPlayedTrack = track,
+                    playlistId = "RDAMVM${track.videoId}",
+                    playlistName = track.title,
+                    playlistType = PlaylistType.RADIO,
+                ),
+            )
+            handler.loadMediaItem(track, Config.VIDEO_CLICK)
         }
         showNowPlaying = true
     }
@@ -783,6 +811,7 @@ fun TvApp(viewModel: SharedViewModel) {
                         viewModel = searchViewModel,
                         pageFocus = pageFocus,
                         onPlayTrack = playTrack,
+                        onPlayVideo = playVideo,
                         onOpenAlbum = { album -> openAlbum = album },
                         onOpenArtist = { artist -> openArtist = artist },
                     )
@@ -813,6 +842,7 @@ fun TvApp(viewModel: SharedViewModel) {
                         country = country.orEmpty(),
                         glassBackdrop = glassBackdrop == TRUE,
                         nowPlayingPill = nowPlayingPill == TRUE,
+                        videoInsteadOfAudio = videoMode,
                         themeId = themeId.orEmpty(),
                         pageFocus = pageFocus,
                         // Painted at once as well as stored, so the pages behind the picker are
@@ -844,6 +874,11 @@ fun TvApp(viewModel: SharedViewModel) {
                                     if (on) TRUE else DataStoreManager.FALSE,
                                 )
                             }
+                        },
+                        // The app's own switch, written by the app's own settings view model, so the
+                        // value the player reads is the one the phone's settings screen would write.
+                        onToggleVideoInsteadOfAudio = { on ->
+                            settingsViewModel.setPlayVideoInsteadOfAudio(on)
                         },
                         onOpenAccount = {
                             accountPageFirstRun = false
@@ -987,6 +1022,9 @@ fun TvApp(viewModel: SharedViewModel) {
                     onNext = { send(PlayerEvent.Next) },
                     onQueueItem = { index -> handler.playMediaItemInMediaSource(index) },
                     glassBackdrop = glassBackdrop == TRUE,
+                    isVideo = screenData.isVideo,
+                    shouldShowVideo = videoMode,
+                    timelineState = timeline,
                     blackout = blackout,
                     onToggleBlackout = { blackout = !blackout },
                 )
@@ -1228,12 +1266,14 @@ private fun TvSettingsScreen(
     country: String,
     glassBackdrop: Boolean,
     nowPlayingPill: Boolean,
+    videoInsteadOfAudio: Boolean,
     themeId: String,
     pageFocus: FocusRequester,
     onSetTheme: (String) -> Unit,
     onSetCountry: (String) -> Unit,
     onToggleGlassBackdrop: (Boolean) -> Unit,
     onToggleNowPlayingPill: (Boolean) -> Unit,
+    onToggleVideoInsteadOfAudio: (Boolean) -> Unit,
     onOpenAccount: () -> Unit,
     onLogOut: () -> Unit,
 ) {
@@ -1325,6 +1365,17 @@ private fun TvSettingsScreen(
             )
         }
         item { TvSettingsGroupTitle("YouTube") }
+        item {
+            // The app's own "watch video instead of playing audio" switch, which the Search page's
+            // Videos tab turns on by itself: a video that plays as audio has a switch to turn off.
+            TvToggleRow(
+                title = "Music videos",
+                subtitle = "Play the video instead of the audio, when a track has one",
+                icon = SimpIcons.Movie,
+                checked = videoInsteadOfAudio,
+                onCheckedChange = onToggleVideoInsteadOfAudio,
+            )
+        }
         item {
             TvSettingRow(
                 title = "Location",
@@ -2919,11 +2970,12 @@ private fun TvSearchScreen(
     viewModel: SearchViewModel,
     pageFocus: FocusRequester,
     onPlayTrack: (Track) -> Unit,
+    onPlayVideo: (Track) -> Unit,
     onOpenAlbum: (TvAlbumRef) -> Unit,
     onOpenArtist: (TvArtistRef) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    // Which of the three lists the results are read as: the search itself is one request for all of
+    // Which of the four lists the results are read as: the search itself is one request for all of
     // them, so moving between the tabs never asks YouTube again.
     var tab by rememberSaveable { mutableStateOf("Songs") }
     val state by viewModel.searchScreenState.collectAsStateWithLifecycle()
@@ -2973,8 +3025,9 @@ private fun TvSearchScreen(
                 Icon(SimpIcons.Search, contentDescription = "Search")
             }
         }
-        // One search, three lists: the songs are played, the albums and the artists are each opened
-        // on a page of their own — an artist's page lists their top songs and their albums.
+        // One search, four lists: the songs are played, the videos are watched, and the albums and the
+        // artists are each opened on a page of their own — an artist's page lists their top songs and
+        // their albums.
         Row(
             Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2983,6 +3036,7 @@ private fun TvSearchScreen(
             val counts =
                 listOf(
                     "Songs" to state.searchSongsResult.size,
+                    "Videos" to state.searchVideosResult.size,
                     "Albums" to state.searchAlbumsResult.size,
                     "Artists" to state.searchArtistsResult.size,
                 )
@@ -2994,7 +3048,11 @@ private fun TvSearchScreen(
                 )
             }
         }
-        val empty = state.searchSongsResult.isEmpty() && state.searchAlbumsResult.isEmpty() && state.searchArtistsResult.isEmpty()
+        val empty =
+            state.searchSongsResult.isEmpty() &&
+                state.searchVideosResult.isEmpty() &&
+                state.searchAlbumsResult.isEmpty() &&
+                state.searchArtistsResult.isEmpty()
         when {
             tab == "Songs" && state.searchSongsResult.isNotEmpty() ->
                 LazyColumn(
@@ -3009,6 +3067,25 @@ private fun TvSearchScreen(
                             artist = track.artists?.joinToString { it.name }.orEmpty(),
                             artwork = track.thumbnails?.lastOrNull()?.url,
                             onClick = { onPlayTrack(track) },
+                        )
+                    }
+                }
+
+            // The videos of the search: the same rows as the songs, played as VIDEO — the player is
+            // asked for the video stream, and the player page draws the picture in the sleeve's place.
+            tab == "Videos" && state.searchVideosResult.isNotEmpty() ->
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(state.searchVideosResult) { result: VideosResult ->
+                        val track = result.toTrack()
+                        TvTrackRow(
+                            title = track.title,
+                            artist = track.artists?.joinToString { it.name }.orEmpty(),
+                            artwork = track.thumbnails?.lastOrNull()?.url,
+                            onClick = { onPlayVideo(track) },
                         )
                     }
                 }
@@ -3058,7 +3135,7 @@ private fun TvSearchScreen(
             else ->
                 Text(
                     if (empty) {
-                        if (query.isBlank()) "Search songs, albums and artists" else "Nothing found for “$query”"
+                        if (query.isBlank()) "Search songs, videos, albums and artists" else "Nothing found for “$query”"
                     } else {
                         "No ${tab.lowercase()} for “$query”"
                     },
@@ -3635,10 +3712,17 @@ private fun TvNowPlayingScreen(
     onNext: () -> Unit,
     onQueueItem: (Int) -> Unit,
     glassBackdrop: Boolean,
+    // A music video: the track HAS a video and the app is set to play it, so the picture takes the
+    // sleeve's place on the page.
+    isVideo: Boolean,
+    shouldShowVideo: Boolean,
+    timelineState: TimeLine,
     blackout: Boolean,
     onToggleBlackout: () -> Unit,
 ) {
     val pageScope = rememberCoroutineScope()
+    // The video's own shape, so the frame around it is not a 16:9 bar with a 4:3 clip inside.
+    val videoRatio = rememberVideoAspectRatio(Config.MAIN_PLAYER)
     // The queue's button, the lyrics' button and the first row of each: a panel that opens covers the
     // controls, and a panel that closes takes the focus it held with it — so the page has to carry the
     // focus INTO a panel and then hand it BACK. A focus left nowhere is the page where "nothing
@@ -3767,12 +3851,37 @@ private fun TvNowPlayingScreen(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                AsyncImage(
-                    model = artwork,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(176.dp).clip(RoundedCornerShape(4.dp)),
-                )
+                // The sleeve — or, for a music video, the picture itself: the same frame the sleeve
+                // takes, at the video's own shape, with the controls under it untouched. The panel is
+                // a Box of a fixed size, so the page does not resize itself when a video's shape is
+                // known a moment after it starts.
+                if (isVideo && shouldShowVideo) {
+                    Box(
+                        Modifier
+                            .width(360.dp)
+                            .aspectRatio(videoRatio ?: (16f / 9f))
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black),
+                    ) {
+                        MediaPlayerViewWithSubtitle(
+                            modifier = Modifier.fillMaxSize(),
+                            playerName = Config.MAIN_PLAYER,
+                            // No subtitle track over a music video: the words are the lyrics panel's.
+                            shouldShowSubtitle = false,
+                            timelineState = timelineState,
+                            isInPipMode = false,
+                            mainTextStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                            translatedTextStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                        )
+                    }
+                } else {
+                    AsyncImage(
+                        model = artwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(176.dp).clip(RoundedCornerShape(4.dp)),
+                    )
+                }
                 Column(Modifier.padding(bottom = 8.dp)) {
                     Text(
                         "PLAYING FROM YOUR LIBRARY",
