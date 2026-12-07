@@ -93,7 +93,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.compose.rememberNavController
 import coil3.compose.AsyncImage
 import com.maxrave.common.Config
 import com.maxrave.domain.manager.DataStoreManager
@@ -124,41 +123,29 @@ import com.maxrave.simpmusic.expect.ui.rememberWebViewState
 import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.icon.Add
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
-import com.maxrave.simpmusic.ui.icon.AutoGraph
 import com.maxrave.simpmusic.ui.icon.Check
 import com.maxrave.simpmusic.ui.icon.CheckCircle
 import com.maxrave.simpmusic.ui.icon.DarkMode
 import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
-import com.maxrave.simpmusic.ui.icon.Groups
 import com.maxrave.simpmusic.ui.icon.Home
 import com.maxrave.simpmusic.ui.icon.Info
-import com.maxrave.simpmusic.ui.icon.Insights
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
 import com.maxrave.simpmusic.ui.icon.Logout
 import com.maxrave.simpmusic.ui.icon.Lyrics
-import com.maxrave.simpmusic.ui.icon.Notifications
+import com.maxrave.simpmusic.ui.icon.Movie
 import com.maxrave.simpmusic.ui.icon.Pause
 import com.maxrave.simpmusic.ui.icon.Person
 import com.maxrave.simpmusic.ui.icon.PlayArrow
 import com.maxrave.simpmusic.ui.icon.QueueMusic
-import com.maxrave.simpmusic.ui.icon.ReceiptLong
 import com.maxrave.simpmusic.ui.icon.Repeat
 import com.maxrave.simpmusic.ui.icon.Search
-import com.maxrave.simpmusic.ui.icon.Sensors
 import com.maxrave.simpmusic.ui.icon.Settings
 import com.maxrave.simpmusic.ui.icon.Shuffle
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.icon.SkipNext
 import com.maxrave.simpmusic.ui.icon.SkipPrevious
 import com.maxrave.simpmusic.ui.icon.Tune
-import com.maxrave.simpmusic.ui.navigation.destination.home.AnalyticsDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.ListenTogetherDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.NotificationDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.RadioBuilderDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.SettingsDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.WrappedDestination
-import com.maxrave.simpmusic.ui.navigation.destination.library.MixForYouDestination
 import com.maxrave.simpmusic.expect.openUrl
 import com.maxrave.simpmusic.extension.findActivity
 import com.maxrave.simpmusic.viewModel.HomeViewModel
@@ -433,19 +420,6 @@ fun TvApp(viewModel: SharedViewModel) {
     // artist's own page.
     var openArtist by remember { mutableStateOf<TvArtistRef?>(null) }
     var openAlbum by remember { mutableStateOf<TvAlbumRef?>(null) }
-    // The pages of the phone's that the TV shell has none of its own for: Analytics, Wrapped,
-    // Mix for you, Radio, Listen together, Notifications and the phone's own Settings screen. Those
-    // live in the phone's navigation graph and keep their phone layout; the TV has no bottom bar, so
-    // each one is opened by name from the TV's own Settings page.
-    val phoneNavController = rememberNavController()
-    var phoneOpen by rememberSaveable { mutableStateOf(false) }
-    var phoneStart by remember { mutableStateOf<Any>(SettingsDestination) }
-    // Same gates as the phone's tabs: Analytics and Wrapped need local tracking, and Mix for you a
-    // YouTube sign-in.
-    val isLocalTracking by viewModel.getLocalTrackingEnabled().collectAsStateWithLifecycle(DataStoreManager.FALSE)
-    val isYouTubeLoggedIn by viewModel.getYouTubeLoggedIn().collectAsStateWithLifecycle(DataStoreManager.FALSE)
-    val showAnalytics = isLocalTracking == TRUE
-    val showMixForYou = isYouTubeLoggedIn == TRUE
 
     val nowPlaying by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
@@ -657,13 +631,6 @@ fun TvApp(viewModel: SharedViewModel) {
         showNowPlaying = true
     }
 
-    // A page of the phone's, opened in the phone's own graph over the TV shell. The graph starts at
-    // the page asked for, so nothing is navigated before that graph exists — a navigate on a
-    // controller with no graph of its own throws, and the page never opened at all.
-    val openPhonePage: (Any) -> Unit = { destination ->
-        phoneStart = destination
-        phoneOpen = true
-    }
     val playPlaylist: (List<Track>, Int, String, String?, String?) -> Unit =
         { tracks, index, title, playlistId, continuation ->
             if (tracks.isNotEmpty() && index in tracks.indices) {
@@ -763,20 +730,14 @@ fun TvApp(viewModel: SharedViewModel) {
     BackHandler(enabled = !showNowPlaying && openAlbum == null && openArtist != null) {
         openArtist = null
     }
-    // Registered after the pages above, so a Back meets it first: a page of the phone's sits over the
-    // whole shell, and a press meant to leave it closed a TV page hidden behind it instead.
-    BackHandler(enabled = !showNowPlaying && phoneOpen) {
-        if (!phoneNavController.popBackStack()) phoneOpen = false
-    }
-    // Neither under a page of the phone's, nor under an artist's or an album's page: those sit over
-    // the section too, so a Back on one of them has to reach that page and not this one's Home.
+    // Neither under an artist's nor an album's page: those sit over the section too, so a Back on one
+    // of them has to reach that page and not this one's Home.
     BackHandler(
         enabled =
             !showNowPlaying &&
                 openPlaylist == null &&
                 openArtist == null &&
                 openAlbum == null &&
-                !phoneOpen &&
                 !showAccountPage &&
                 section != TvSection.Home,
     ) {
@@ -791,7 +752,6 @@ fun TvApp(viewModel: SharedViewModel) {
                 openPlaylist == null &&
                 openArtist == null &&
                 openAlbum == null &&
-                !phoneOpen &&
                 !showAccountPage &&
                 !showLogin &&
                 !showExitConfirm,
@@ -839,7 +799,6 @@ fun TvApp(viewModel: SharedViewModel) {
                 openPlaylist == null &&
                 openArtist == null &&
                 openAlbum == null &&
-                !phoneOpen &&
                 !showAccountPage &&
                 // Nothing of Home is focusable while the question is up: the cards behind it would
                 // still take a press, and the answer would be given by a card nobody can see.
@@ -900,11 +859,6 @@ fun TvApp(viewModel: SharedViewModel) {
                         videoInsteadOfAudio = videoMode,
                         themeId = themeId.orEmpty(),
                         pageFocus = pageFocus,
-                        // The phone-only pages, behind the phone's own gates: Analytics and
-                        // Wrapped need local tracking, and Mix for you a YouTube sign-in.
-                        showAnalytics = showAnalytics,
-                        showMixForYou = showMixForYou,
-                        onOpenPhonePage = openPhonePage,
                         // Painted at once as well as stored, so the pages behind the picker are
                         // already in the new colours the moment it closes.
                         onSetTheme = { id ->
@@ -949,22 +903,10 @@ fun TvApp(viewModel: SharedViewModel) {
             }
             }
 
-            // A page of the phone's, over the whole shell: drawn only while it is open, and the TV's
-            // own pages are not composed under it — their cards would still be focusable, and a press
-            // meant for the phone page moved a card nobody could see.
-            if (phoneOpen) {
-                Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
-                    TvPhoneScreens(
-                        navController = phoneNavController,
-                        startDestination = phoneStart,
-                    )
-                }
-            }
-
             // Not while the player is over it: its rows would still be focusable underneath, and a
             // press at the edge of the player landed on a row nobody could see and changed the track.
             // It is read again when the player closes — the page its own Back comes back to.
-            if (!showNowPlaying && !phoneOpen) openPlaylist?.let { page ->
+            if (!showNowPlaying) openPlaylist?.let { page ->
                 TvPlaylistScreen(
                     page = page,
                     pageFocus = pageFocus,
@@ -984,9 +926,8 @@ fun TvApp(viewModel: SharedViewModel) {
             }
 
             // An artist's page, under the bar: their top songs and their albums. Nothing of it is
-            // drawn while an album is over it — its rows would still be focusable underneath — nor
-            // while a page of the phone's covers the whole shell.
-            if (openAlbum == null && !phoneOpen) {
+            // drawn while an album is over it — its rows would still be focusable underneath.
+            if (openAlbum == null) {
                 openArtist?.let { artist ->
                     TvArtistScreen(
                         artist = artist,
@@ -999,23 +940,21 @@ fun TvApp(viewModel: SharedViewModel) {
             }
 
             // An album's page: the sleeve, the artist, and its songs, each one played from the list.
-            if (!phoneOpen) {
-                openAlbum?.let { album ->
-                    TvAlbumScreen(
-                        album = album,
-                        pageFocus = pageFocus,
-                        onBack = { openAlbum = null },
-                        onPlayTracks = { tracks, index, continuation ->
-                            playPlaylist(tracks, index, album.title, null, continuation)
-                        },
-                    )
-                }
+            openAlbum?.let { album ->
+                TvAlbumScreen(
+                    album = album,
+                    pageFocus = pageFocus,
+                    onBack = { openAlbum = null },
+                    onPlayTracks = { tracks, index, continuation ->
+                        playPlaylist(tracks, index, album.title, null, continuation)
+                    },
+                )
             }
 
             // Not under the account page either: the bar would still be focusable behind a page that
             // covers it, and a press would switch the section without anything changing on screen.
             // Nor behind the question about leaving: its two answers are the whole screen then.
-            if (!showNowPlaying && !phoneOpen && !showAccountPage && !showExitConfirm) {
+            if (!showNowPlaying && !showAccountPage && !showExitConfirm) {
                 TvTopBar(
                     section = section,
                     menuFocus = menuFocus,
@@ -1351,9 +1290,6 @@ private fun TvSettingsScreen(
     onToggleVideoInsteadOfAudio: (Boolean) -> Unit,
     onOpenAccount: () -> Unit,
     onLogOut: () -> Unit,
-    showAnalytics: Boolean,
-    showMixForYou: Boolean,
-    onOpenPhonePage: (Any) -> Unit,
 ) {
     var showCountries by remember { mutableStateOf(false) }
     var showThemes by remember { mutableStateOf(false) }
@@ -1469,70 +1405,6 @@ private fun TvSettingsScreen(
                 subtitle = BuildConfig.VERSION_NAME,
                 icon = SimpIcons.Info,
                 onClick = { openUrl("https://simpmusic.org") },
-            )
-        }
-        // What the phone app has and the TV shell has no page of its own for: each row opens the
-        // phone's own screen, in the phone's own navigation graph, and Back comes back here. The
-        // gates are the phone's tabs' own, so a feature the phone would hide is hidden here too.
-        item { TvSettingsGroupTitle("From the phone app") }
-        if (showMixForYou) {
-            item {
-                TvSettingRow(
-                    title = "Mix for you",
-                    subtitle = "What YouTube mixes for this account",
-                    icon = SimpIcons.AutoGraph,
-                    onClick = { onOpenPhonePage(MixForYouDestination) },
-                )
-            }
-        }
-        if (showAnalytics) {
-            item {
-                TvSettingRow(
-                    title = "Analytics",
-                    subtitle = "What this TV has been playing",
-                    icon = SimpIcons.Insights,
-                    onClick = { onOpenPhonePage(AnalyticsDestination) },
-                )
-            }
-            item {
-                TvSettingRow(
-                    title = "Wrapped",
-                    subtitle = "The year in listening, as a reel",
-                    icon = SimpIcons.ReceiptLong,
-                    onClick = { onOpenPhonePage(WrappedDestination) },
-                )
-            }
-        }
-        item {
-            TvSettingRow(
-                title = "Radio",
-                subtitle = "A radio from a song, an artist or a mood",
-                icon = SimpIcons.Sensors,
-                onClick = { onOpenPhonePage(RadioBuilderDestination) },
-            )
-        }
-        item {
-            TvSettingRow(
-                title = "Listen together",
-                subtitle = "Listen with other people, in step",
-                icon = SimpIcons.Groups,
-                onClick = { onOpenPhonePage(ListenTogetherDestination) },
-            )
-        }
-        item {
-            TvSettingRow(
-                title = "Notifications",
-                subtitle = "What the app tells you about",
-                icon = SimpIcons.Notifications,
-                onClick = { onOpenPhonePage(NotificationDestination) },
-            )
-        }
-        item {
-            TvSettingRow(
-                title = "The app's settings",
-                subtitle = "Equaliser, playback, downloads — the phone app's own",
-                icon = SimpIcons.Settings,
-                onClick = { onOpenPhonePage(SettingsDestination) },
             )
         }
     }
