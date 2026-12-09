@@ -423,7 +423,9 @@ fun TvApp(viewModel: SharedViewModel) {
 
     val nowPlaying by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
-    val timeline by viewModel.timeline.collectAsStateWithLifecycle()
+    // The position is NOT read here, on the shell: its timeline moves every second the music plays, and
+    // a value read at the top re-runs the whole shell that often — Home's shelves and cards included,
+    // which is what made the pages feel slow while a song was on. The player page reads it itself.
     val screenData by viewModel.nowPlayingScreenData.collectAsStateWithLifecycle()
     // Whether the app is to play video instead of audio: the player page draws the picture when the
     // track IS a video and this is on. Settings › YouTube writes the same value.
@@ -987,8 +989,6 @@ fun TvApp(viewModel: SharedViewModel) {
                     isPlaying = controls.isPlaying,
                     isLiked = controls.isLiked,
                     isShuffle = controls.isShuffle,
-                    current = timeline.current,
-                    total = timeline.total,
                     queue = queue?.data?.listTracks.orEmpty(),
                     lyricsData = screenData.lyricsData,
                     timelineFlow = viewModel.timeline,
@@ -1026,7 +1026,11 @@ fun TvApp(viewModel: SharedViewModel) {
                         // position in ms was read as "several thousand percent", jumped to the end
                         // of the track, and the player left it — which is the skip to the next
                         // song (or the restart) that the ten-second jump produced.
-                        val length = timeline.total.coerceAtLeast(1L)
+                        //
+                        // Read where it is USED, not on the shell: the flow's value at the moment of
+                        // the press is all this needs, and reading it above re-ran every page of the
+                        // shell once a second while the music played.
+                        val length = viewModel.timeline.value.total.coerceAtLeast(1L)
                         viewModel.onUIEvent(
                             UIEvent.UpdateProgress(position.coerceIn(0L, length) * 100f / length),
                         )
@@ -1038,7 +1042,6 @@ fun TvApp(viewModel: SharedViewModel) {
                     glassBackdrop = glassBackdrop == TRUE,
                     isVideo = screenData.isVideo,
                     shouldShowVideo = videoMode,
-                    timelineState = timeline,
                     blackout = blackout,
                     onToggleBlackout = { blackout = !blackout },
                 )
@@ -2378,12 +2381,17 @@ private fun TvHomeScreen(
             runCatching { heroFocus.requestFocus() }
         }
     }
+    // The hero and the shortcuts over it, built once per response rather than on every recomposition:
+    // the shell above them is recomposed while music plays, and flattening every shelf's contents each
+    // time was work the user paid for in stutter on the way down the page.
     val quick =
-        homeItems
-            .flatMap { it.contents.orEmpty() }
-            .mapNotNull { it }
-            .distinctBy { it.title }
-            .take(8)
+        remember(homeItems) {
+            homeItems
+                .flatMap { it.contents.orEmpty() }
+                .mapNotNull { it }
+                .distinctBy { it.title }
+                .take(8)
+        }
     val hero = quick.firstOrNull()
 
     LazyColumn(
@@ -2483,7 +2491,10 @@ private fun TvHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         contentPadding = PaddingValues(horizontal = 40.dp, vertical = 4.dp),
                     ) {
-                        items(contents) { content ->
+                        // Keyed by what the card IS, not by its place in the row: a shelf that comes
+                        // back with one card more then re-uses every card it already had instead of
+                        // rebuilding the row from that card on, pictures and all.
+                        items(contents, key = { it.browseId ?: it.title }) { content ->
                             TvSquareCard(
                                 title = content.title,
                                 artwork = content.thumbnails.lastOrNull()?.url,
@@ -3074,7 +3085,7 @@ private fun TvSearchScreen(
                     contentPadding = PaddingValues(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(state.searchSongsResult) { result: SongsResult ->
+                    items(state.searchSongsResult, key = { it.videoId }) { result: SongsResult ->
                         val track = result.toTrack()
                         TvTrackRow(
                             title = track.title,
@@ -3093,7 +3104,7 @@ private fun TvSearchScreen(
                     contentPadding = PaddingValues(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(state.searchVideosResult) { result: VideosResult ->
+                    items(state.searchVideosResult, key = { it.videoId }) { result: VideosResult ->
                         val track = result.toTrack()
                         TvTrackRow(
                             title = track.title,
@@ -3706,8 +3717,6 @@ private fun TvNowPlayingScreen(
     isPlaying: Boolean,
     isLiked: Boolean,
     isShuffle: Boolean,
-    current: Long,
-    total: Long,
     queue: List<Track>,
     lyricsData: NowPlayingScreenData.LyricsData?,
     timelineFlow: StateFlow<TimeLine>,
@@ -3730,11 +3739,17 @@ private fun TvNowPlayingScreen(
     // sleeve's place on the page.
     isVideo: Boolean,
     shouldShowVideo: Boolean,
-    timelineState: TimeLine,
     blackout: Boolean,
     onToggleBlackout: () -> Unit,
 ) {
     val pageScope = rememberCoroutineScope()
+    // The position, read HERE and not passed down from the shell: it moves every second the music
+    // plays, and a value read at the top of the shell re-ran every page of it that often — Home's
+    // shelves and cards included, which is what made the app feel slow with a song on. Only this page
+    // asks for it, so only this page is recomposed when it moves.
+    val timeline by timelineFlow.collectAsStateWithLifecycle()
+    // Shouted once a track, not once a second: the page is recomposed on every tick above.
+    val artistLabel = remember(artist) { artist.uppercase() }
     // The video's own shape, so the frame around it is not a 16:9 bar with a 4:3 clip inside.
     val videoRatio = rememberVideoAspectRatio(Config.MAIN_PLAYER)
     // The queue's button, the lyrics' button and the first row of each: a panel that opens covers the
@@ -3882,7 +3897,7 @@ private fun TvNowPlayingScreen(
                             playerName = Config.MAIN_PLAYER,
                             // No subtitle track over a music video: the words are the lyrics panel's.
                             shouldShowSubtitle = false,
-                            timelineState = timelineState,
+                            timelineState = timeline,
                             isInPipMode = false,
                             mainTextStyle = TextStyle(color = Color.White, fontSize = 14.sp),
                             translatedTextStyle = TextStyle(color = Color.White, fontSize = 13.sp),
@@ -3913,7 +3928,7 @@ private fun TvNowPlayingScreen(
                         modifier = Modifier.padding(top = 6.dp),
                     )
                     Text(
-                        artist.uppercase(),
+                        artistLabel,
                         color = SpotifySubtext,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -3924,8 +3939,8 @@ private fun TvNowPlayingScreen(
             }
             Spacer(Modifier.height(22.dp))
             TvSeekBar(
-                current = current,
-                total = total,
+                current = timeline.current,
+                total = timeline.total,
                 onSeek = onSeek,
                 modifier =
                     Modifier
@@ -3938,8 +3953,8 @@ private fun TvNowPlayingScreen(
                 Modifier.fillMaxWidth().padding(top = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(formatTime(current), color = SpotifySubtext, fontSize = 12.sp)
-                Text(formatTime(total), color = SpotifySubtext, fontSize = 12.sp)
+                Text(formatTime(timeline.current), color = SpotifySubtext, fontSize = 12.sp)
+                Text(formatTime(timeline.total), color = SpotifySubtext, fontSize = 12.sp)
             }
             Spacer(Modifier.height(16.dp))
             Row(
@@ -4207,7 +4222,7 @@ private fun TvNowPlayingScreen(
                         // Back to milliseconds for this screen's seek: a line comes out of the
                         // renderer as 0..100 of the track, and onSeek is what the page takes.
                         onLineClick = { fraction ->
-                            onSeek((fraction / 100f * total.toFloat()).toLong())
+                            onSeek((fraction / 100f * timeline.total.toFloat()).toLong())
                         },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         showScrollShadows = false,
