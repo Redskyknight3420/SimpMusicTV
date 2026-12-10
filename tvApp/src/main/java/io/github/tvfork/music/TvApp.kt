@@ -121,6 +121,7 @@ import com.maxrave.domain.repository.SongRepository
 import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.toTrack
 import com.maxrave.simpmusic.expect.ui.MediaPlayerViewWithSubtitle
+import com.maxrave.simpmusic.expect.ui.PlayOnTvRequest
 import com.maxrave.simpmusic.expect.ui.PlatformWebView
 import com.maxrave.simpmusic.expect.ui.createWebViewCookieManager
 import com.maxrave.simpmusic.expect.ui.rememberWebViewState
@@ -300,6 +301,11 @@ private const val SPLASH_MIN_MS = 700L
 private const val SPLASH_MAX_MS = 6_000L
 private const val SPLASH_POLL_MS = 120L
 private const val SPLASH_FADE_MS = 420
+
+// A handed-over song ("Play on TV") waits this long for the queue to say how long the song is before
+// its position is written; one whose length never arrives plays from the start instead of hanging.
+private const val PLAY_ON_TV_SEEK_WAIT_MS = 10_000L
+private const val PLAY_ON_TV_POLL_MS = 200L
 
 // What the TV itself shows, under keys of its own: the phone's settings screen is not the TV's, and
 // every row here is one of these — a switch the TV reads, not a list of the phone's options.
@@ -661,6 +667,40 @@ fun TvApp(viewModel: SharedViewModel) {
                 showNowPlaying = true
             }
         }
+
+    // A phone on the same Wi-Fi handing its song over ("Play on TV" on the phone, see PlayOnTv.kt).
+    // A phone this TV has not met is asked about first; one it already allowed plays at once. Either
+    // way the song starts where the phone had got to, once the queue has loaded far enough to know
+    // how long it is — the seek bar and the progress both take a percentage of that length.
+    var playOnTvAsk by remember { mutableStateOf<PlayOnTvRequest?>(null) }
+    val playOnTvHandOver: (PlayOnTvRequest) -> Unit = { request ->
+        val track = request.toTrack()
+        if (request.isVideo) playVideo(track) else playTrack(track)
+        if (request.positionMs > 0) {
+            scope.launch {
+                var waited = 0L
+                while (waited < PLAY_ON_TV_SEEK_WAIT_MS && viewModel.timeline.value.total <= 0L) {
+                    delay(PLAY_ON_TV_POLL_MS)
+                    waited += PLAY_ON_TV_POLL_MS
+                }
+                val length = viewModel.timeline.value.total
+                if (length > 0L) {
+                    viewModel.onUIEvent(
+                        UIEvent.UpdateProgress(request.positionMs.coerceIn(0L, length) * 100f / length),
+                    )
+                }
+            }
+        }
+    }
+    LaunchedEffect(context) {
+        PlayOnTvInbox.requests.collect { request ->
+            if (isPlayOnTvAllowed(context, request.from)) {
+                playOnTvHandOver(request)
+            } else {
+                playOnTvAsk = request
+            }
+        }
+    }
 
     // An artist's card and a podcast show's card carry no playlist button, so their own page is
     // what holds their songs or episodes: read it, and start what it carries.
@@ -1106,6 +1146,20 @@ fun TvApp(viewModel: SharedViewModel) {
                     },
                 )
             }
+
+            // A phone on the same Wi-Fi asking to play here for the first time: answered once, and
+            // remembered after — nothing of the question comes back for a phone already allowed.
+            playOnTvAsk?.let { request ->
+                TvPlayOnTvDialog(
+                    request = request,
+                    onAllow = {
+                        allowPlayOnTv(context, request.from)
+                        playOnTvAsk = null
+                        playOnTvHandOver(request)
+                    },
+                    onDeny = { playOnTvAsk = null },
+                )
+            }
         }
 
         // The sign-in page itself, drawn only when the shell above is not: it is the whole screen
@@ -1242,6 +1296,77 @@ private fun TvDialogButton(
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
         )
+    }
+}
+
+/**
+ * "Play from <phone>?" — a phone on the same Wi-Fi handing a song over for the first time. Asked
+ * once per phone: Allow remembers it and the TV plays whatever it sends from then on, Not now drops
+ * this one hand-over and nothing else. Not now holds the focus, so a press meant for the music never
+ * hands the TV over by itself.
+ */
+@Composable
+private fun TvPlayOnTvDialog(
+    request: PlayOnTvRequest,
+    onAllow: () -> Unit,
+    onDeny: () -> Unit,
+) {
+    val denyFocus = remember { FocusRequester() }
+    val allowFocus = remember { FocusRequester() }
+    BackHandler { onDeny() }
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { denyFocus.requestFocus() }
+    }
+    val sender = request.from.ifBlank { "a phone" }
+    val song = if (request.artist.isBlank()) request.title else "${request.title} — ${request.artist}"
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(SpotifyBlack.copy(alpha = 0.86f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .width(560.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(SpotifySurface)
+                .padding(horizontal = 40.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "Play from $sender?",
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "$song\n\nAllow once and this TV plays anything $sender sends from now on.",
+                color = SpotifySubtext,
+                fontSize = 15.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Spacer(Modifier.height(28.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                TvDialogButton(
+                    label = "Not now",
+                    onClick = onDeny,
+                    modifier =
+                        Modifier
+                            .focusRequester(denyFocus)
+                            .focusProperties { right = allowFocus },
+                )
+                TvDialogButton(
+                    label = "Play",
+                    accentText = if (SpotifyGreen.luminance() > 0.5f) Color.Black else Color.White,
+                    onClick = onAllow,
+                    modifier =
+                        Modifier
+                            .focusRequester(allowFocus)
+                            .focusProperties { left = denyFocus },
+                )
+            }
+        }
     }
 }
 

@@ -39,6 +39,18 @@ lyrics, downloads, equalizer, Listen Together, Wrapped, comments, settings and t
 - Remote play/pause works, in the app and after pressing the TV's Home button.
 - Music continues when the screensaver starts.
 
+## Play on TV (from your phone)
+
+The phone can hand its song over to this TV over the Wi-Fi: Now Playing → ⋯ → **Play on TV**, pick
+the TV, and the phone stops once the TV takes it. The TV asks once, "Play from <phone>?", and
+remembers the answer, so every hand-over after that starts without a question.
+
+- Both ends must be a build from this repository: SimpMusic from the store has no Play on TV row.
+- Both must be on the same Wi-Fi. A guest network, or "client isolation" on the router, hides them
+  from each other, and so does the TV app being closed (the channel is open only while it runs).
+- The TV listens on UDP 48519 (found by the phone) and TCP 48520 (the hand-over itself). It is
+  plain text on the home network — the one place for that is the one-time question above.
+
 ## Before publishing
 
 Choose your own name, applicationId, package, icon and banner, and publish your source. This fork's

@@ -85,6 +85,7 @@ import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.logger.Logger
 import com.maxrave.simpmusic.Platform
+import com.maxrave.simpmusic.expect.ui.PlayOnTvRequest
 import com.maxrave.simpmusic.expect.ui.rememberVideoAspectRatio
 import com.maxrave.simpmusic.extension.GradientAngle
 import com.maxrave.simpmusic.extension.GradientOffset
@@ -105,6 +106,7 @@ import com.maxrave.domain.data.model.browse.album.Track
 import com.maxrave.domain.utils.YouTubeLikeStatus
 import com.maxrave.domain.utils.toSongEntity
 import com.maxrave.simpmusic.ui.component.NowPlayingBottomSheet
+import com.maxrave.simpmusic.ui.component.PlayOnTvDialog
 import com.maxrave.simpmusic.ui.component.QueueBottomSheet
 import com.maxrave.simpmusic.ui.component.QueuePosition
 import com.maxrave.simpmusic.ui.component.VoteLyricsDialog
@@ -450,6 +452,11 @@ fun NowPlayingScreenContent(
     var showInfoBottomSheet by rememberSaveable {
         mutableStateOf(false)
     }
+
+    // "Play on TV": the song this screen shows, handed to a SimpMusic TV on the same Wi-Fi (#2901).
+    // Held while the picker that the sheet's row opens is on screen, and built when that row is
+    // tapped, so it carries the song and the position of that moment.
+    var playOnTvRequest by remember { mutableStateOf<PlayOnTvRequest?>(null) }
 
     var showCommentsSheet by rememberSaveable {
         mutableStateOf(false)
@@ -899,6 +906,26 @@ fun NowPlayingScreenContent(
                     else -> YouTubeDislikeState.DISLIKE
                 },
             onYouTubeDislike = { videoId -> sharedViewModel.addToYouTubeDisliked(videoId) },
+            // Only while the queue holds a song of its own to hand over: the TV is given that id
+            // and plays it, so nothing is offered for a player that has nothing in the queue.
+            onPlayOnTv =
+                nowPlayingState
+                    ?.track
+                    ?.takeIf { it.videoId.isNotBlank() }
+                    ?.let { track ->
+                        {
+                            playOnTvRequest =
+                                PlayOnTvRequest(
+                                    videoId = track.videoId,
+                                    title = track.title,
+                                    artist = track.artists?.joinToString(", ") { it.name }.orEmpty(),
+                                    thumbnail = track.thumbnails?.lastOrNull()?.url,
+                                    durationSeconds = track.durationSeconds,
+                                    positionMs = timelineState.current,
+                                    isVideo = nowPlayingState?.mediaItem?.isVideo() == true,
+                                )
+                        }
+                    },
         )
     }
 
@@ -967,6 +994,19 @@ fun NowPlayingScreenContent(
             artist = artist,
             onSave = { lyrics -> sharedViewModel.saveUserLyrics(videoId, lyrics) },
             onDismiss = { addLyricsFor = null },
+        )
+    }
+
+    // "Play on TV" (the sheet's row): the TVs answering on this Wi-Fi, and the song handed to the
+    // one that is picked. Once the TV says it will play it, the phone stops — the same hand-over a
+    // cast makes, except that it is SimpMusic on the TV at the other end.
+    playOnTvRequest?.let { request ->
+        PlayOnTvDialog(
+            request = request,
+            onDismiss = { playOnTvRequest = null },
+            onSent = {
+                if (controllerState.isPlaying) sharedViewModel.onUIEvent(UIEvent.PlayPause)
+            },
         )
     }
 

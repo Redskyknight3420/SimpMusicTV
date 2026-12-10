@@ -1183,4 +1183,9 @@
     <string name="app_icon_minimalism_dark">Minimalism Dark</string>
     <string name="app_icon_pixel">Pixel</string>
     <string name="app_icon_close_warning">Changing the app icon will close your app. Open it again from the new icon. Are you sure?</string>
+    <string name="play_on_tv">Play on TV</string>
+    <string name="play_on_tv_looking">Looking for SimpMusic on your Wi-Fi…</string>
+    <string name="play_on_tv_none">No SimpMusic TV found. Open the TV app and make sure both devices are on the same Wi-Fi.</string>
+    <string name="play_on_tv_failed">The TV did not answer. Try again.</string>
+    <string name="play_on_tv_search_again">Look again</string>
 </resources>

@@ -167,6 +167,7 @@ import com.maxrave.simpmusic.ui.icon.Add
 import com.maxrave.simpmusic.ui.icon.AddCircleOutline
 import com.maxrave.simpmusic.ui.icon.AddPhotoAlternate
 import com.maxrave.simpmusic.ui.icon.Album
+import com.maxrave.simpmusic.ui.icon.Cast
 import com.maxrave.simpmusic.ui.icon.CheckCircle
 import com.maxrave.simpmusic.ui.icon.Close
 import com.maxrave.simpmusic.ui.icon.ContentCopy
@@ -1411,6 +1412,11 @@ fun NowPlayingBottomSheet(
     youTubeDislike: YouTubeDislikeState? = null,
     /** Called with the videoId of the track this sheet shows. */
     onYouTubeDislike: (videoId: String) -> Unit = {},
+    /**
+     * Set by the Now Playing screen while something plays: offers "Play on TV", which hands the song
+     * to a SimpMusic TV on the same Wi-Fi (#2901). Null hides the row.
+     */
+    onPlayOnTv: (() -> Unit)? = null,
     dataStoreManager: DataStoreManager = koinInject<DataStoreManager>(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -1754,6 +1760,15 @@ fun NowPlayingBottomSheet(
                             enable = youTubeDislike == YouTubeDislikeState.DISLIKE,
                         ) {
                             onYouTubeDislike(uiState.songUIState.videoId)
+                        }
+                    }
+                    if (onPlayOnTv != null) {
+                        ActionButton(
+                            icon = SimpIcons.Cast,
+                            text = Res.string.play_on_tv,
+                        ) {
+                            hideModalBottomSheet()
+                            onPlayOnTv()
                         }
                     }
                     // A live broadcast has no file to keep. The row stays visible, disabled, so the

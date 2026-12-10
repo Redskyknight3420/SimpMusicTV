@@ -14,6 +14,7 @@ import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.domain.mediaservice.handler.ToastType
 import com.maxrave.media3.di.setServiceActivitySession
 import com.maxrave.media3.di.startService
+import com.maxrave.simpmusic.expect.ui.startPlayOnTvReceiver
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import org.koin.android.ext.android.inject
 import org.koin.core.context.loadKoinModules
@@ -23,6 +24,9 @@ class MainActivity : AppCompatActivity() {
     val viewModel: SharedViewModel by inject()
     private val mediaPlayerHandler: MediaPlayerHandler by inject()
     private var bound = false
+    // The "Play on TV" channel: open while the screen is, so a phone finds this TV only when there
+    // is something here to play on.
+    private var stopPlayOnTv: (() -> Unit)? = null
 
     private val serviceConnection =
         object : ServiceConnection {
@@ -57,6 +61,9 @@ class MainActivity : AppCompatActivity() {
 
         readIntent(intent)
         viewModel.checkIsRestoring()
+        // A phone on the same Wi-Fi hands its song over here; the shell decides whether to ask about
+        // it first (see PlayOnTv.kt) and plays it.
+        stopPlayOnTv = startPlayOnTvReceiver { PlayOnTvInbox.requests.tryEmit(it) }
         setContent {
             TvApp(viewModel)
         }
@@ -87,6 +94,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         // The player outlives the activity, so drop callbacks that capture it.
         mediaPlayerHandler.showToast = {}
+        stopPlayOnTv?.invoke()
+        stopPlayOnTv = null
         super.onDestroy()
     }
 
