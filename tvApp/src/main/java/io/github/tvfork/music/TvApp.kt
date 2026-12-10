@@ -53,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -80,6 +81,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -93,6 +95,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+// The picture of a music video is drawn by Media3's own Compose surface: the player the music comes
+// out of is the thing to show, and a player of the page's own would be a second stream.
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
+import androidx.media3.ui.compose.modifiers.resizeWithContentScale
+import androidx.media3.ui.compose.state.rememberPresentationState
 import androidx.navigation.compose.rememberNavController
 import coil3.compose.AsyncImage
 import com.maxrave.common.Config
@@ -134,6 +146,7 @@ import com.maxrave.simpmusic.ui.icon.Insights
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
 import com.maxrave.simpmusic.ui.icon.Logout
 import com.maxrave.simpmusic.ui.icon.Lyrics
+import com.maxrave.simpmusic.ui.icon.Movie
 import com.maxrave.simpmusic.ui.icon.Notifications
 import com.maxrave.simpmusic.ui.icon.Pause
 import com.maxrave.simpmusic.ui.icon.Person
@@ -173,6 +186,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import org.koin.core.qualifier.named
 
 // The colours every page is drawn with, as snapshot state rather than constants: the theme is a
 // setting of the TV, and one picked there has to repaint the whole shell at once instead of waiting
@@ -448,6 +462,27 @@ fun TvApp(viewModel: SharedViewModel) {
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
     val timeline by viewModel.timeline.collectAsStateWithLifecycle()
     val screenData by viewModel.nowPlayingScreenData.collectAsStateWithLifecycle()
+    // The player the page draws the picture of: the app's own, the one the music already comes out
+    // of — a player of the page's own would be a second stream over the first.
+    val player: Player = koinInject(named(Config.MAIN_PLAYER))
+    // Whether what is playing has a picture. A music video does, and then the page is the video with
+    // the controls over it; a song has none, and the page stays the sheet of controls it was.
+    var hasVideo by remember { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val tracksListener =
+            object : Player.Listener {
+                override fun onTracksChanged(tracks: Tracks) {
+                    hasVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+                }
+            }
+        player.addListener(tracksListener)
+        // Read once as well: a page composed mid-song hears no track change of its own, so it would
+        // open on the sheet over a video that is already playing behind it.
+        tracksListener.onTracksChanged(player.currentTracks)
+        onDispose { player.removeListener(tracksListener) }
+    }
+    // "Play music videos": the phone app's own setting, so the TV reads and writes the same one.
+    val playVideo by settingsViewModel.playVideoInsteadOfAudio.collectAsStateWithLifecycle()
     val queueFlow = remember(viewModel) { viewModel.getQueueDataState() }
     val queue by queueFlow.collectAsStateWithLifecycle()
     val menuFocus = remember { FocusRequester() }
@@ -889,6 +924,12 @@ fun TvApp(viewModel: SharedViewModel) {
                             settingsViewModel.changeLocation(code)
                             homeViewModel.getHomeItemList()
                         },
+                        // A music video is watched, so it is played as a video and not only as its
+                        // sound. This is the phone app's own setting, written the same way — and it
+                        // takes effect on the next song, because the stream already playing was
+                        // built before it was changed.
+                        playVideo = playVideo == TRUE,
+                        onTogglePlayVideo = { settingsViewModel.setPlayVideoInsteadOfAudio(it) },
                         onToggleGlassBackdrop = { on ->
                             scope.launch {
                                 dataStoreManager.putString(
@@ -1010,6 +1051,10 @@ fun TvApp(viewModel: SharedViewModel) {
                     title = nowPlaying?.mediaItem?.metadata?.title.orEmpty(),
                     artist = nowPlaying?.mediaItem?.metadata?.artist.orEmpty(),
                     artwork = nowPlaying?.mediaItem?.metadata?.artworkUri,
+                    // The picture of a music video, and the player it comes out of: a video is
+                    // watched on this page, so it is the page's ground and the controls lie over it.
+                    player = player,
+                    hasVideo = hasVideo,
                     isPlaying = controls.isPlaying,
                     isLiked = controls.isLiked,
                     isShuffle = controls.isShuffle,
@@ -1307,6 +1352,8 @@ private fun TvSettingsScreen(
     pageFocus: FocusRequester,
     onSetTheme: (String) -> Unit,
     onSetCountry: (String) -> Unit,
+    playVideo: Boolean,
+    onTogglePlayVideo: (Boolean) -> Unit,
     onToggleGlassBackdrop: (Boolean) -> Unit,
     onToggleNowPlayingPill: (Boolean) -> Unit,
     onOpenAccount: () -> Unit,
@@ -1403,6 +1450,15 @@ private fun TvSettingsScreen(
             )
         }
         item { TvSettingsGroupTitle("YouTube") }
+        item {
+            TvToggleRow(
+                title = "Music videos",
+                subtitle = "Play a music video as a video, full screen, with the controls over it",
+                icon = SimpIcons.Movie,
+                checked = playVideo,
+                onCheckedChange = onTogglePlayVideo,
+            )
+        }
         item {
             TvSettingRow(
                 title = "Location",
@@ -3749,11 +3805,18 @@ private fun TvPlaylistScreen(
     }
 }
 
+// The surface and the scale that fills the page with the picture are Media3's own experimental Compose
+// UI, which is what draws a player rather than a URL.
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun TvNowPlayingScreen(
     title: String,
     artist: String,
     artwork: Any?,
+    // The player of the app: what a music video's picture comes out of. [hasVideo] says whether it
+    // has one right now, and then the picture takes the page and the controls lie over it.
+    player: Player,
+    hasVideo: Boolean,
     isPlaying: Boolean,
     isLiked: Boolean,
     isShuffle: Boolean,
@@ -3822,7 +3885,34 @@ private fun TvNowPlayingScreen(
     // The play disc's focus, read on the page and not down in the tray: the disc's own highlight is
     // the ring drawn around it, and a white disc needs one that reads on white.
     var playFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    // A music video fills the page and the controls lie over it, hidden: the picture is what the page
+    // is for, and a sheet of buttons over it is a panel pasted on it. Any key on the remote brings
+    // them back, and they go again a few seconds after the last press — so a video is watched, and
+    // operated only when the user asks to operate it. A song has no picture to watch, so there the
+    // controls stay exactly as they were.
+    var controlsVisible by remember(hasVideo) { mutableStateOf(!hasVideo) }
+    // Bumped by every press, so the timer below starts again from that press rather than from the
+    // moment the controls were called up — the controls never leave while they are being used.
+    var controlsTick by remember { mutableStateOf(0) }
+    // The page itself holds the focus while the picture is bare: a press that lands with nothing
+    // focused reaches nothing, so the controls could never be called back at all.
+    val videoFocus = remember { FocusRequester() }
+    val presentationState = rememberPresentationState(player)
+    LaunchedEffect(hasVideo, controlsVisible, controlsTick, showQueue, showLyrics, blackout) {
+        if (hasVideo && controlsVisible && !showQueue && !showLyrics && !blackout) {
+            delay(4_000)
+            controlsVisible = false
+        }
+    }
+    LaunchedEffect(hasVideo, controlsVisible) {
+        if (hasVideo && !controlsVisible) {
+            // After the controls have gone, so the page it hands the focus to is the one drawn.
+            delay(60)
+            runCatching { videoFocus.requestFocus() }
+        }
+    }
+    LaunchedEffect(controlsVisible) {
+        if (!controlsVisible) return@LaunchedEffect
         // The BAR takes the focus, not the play button: Left and Right on it are the ten-second
         // jumps, and until it was the element the screen opened on, the D-pad had to find it first —
         // which it never did, so the jumps could not be used at all. Play/pause is one press down.
@@ -3858,12 +3948,45 @@ private fun TvNowPlayingScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(SpotifyBlack),
+            .background(if (hasVideo) Color.Black else SpotifyBlack)
+            // Every press of the remote reaches the page before the control it lands on: that is what
+            // wakes the controls, and what keeps them up while the user works them. The press that
+            // wakes them is the only one they take — it is consumed, so the control it was aimed at
+            // is not pressed as well by the same press.
+            .then(
+                if (hasVideo) {
+                    Modifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            controlsTick++
+                            if (controlsVisible) {
+                                false
+                            } else {
+                                controlsVisible = true
+                                true
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            // Focusable only while the picture is bare: while the controls are drawn they are what
+            // the D-pad moves between, and a page focusable behind them would be one more step on
+            // the way to each control.
+            .then(
+                if (hasVideo && !controlsVisible) {
+                    Modifier.focusRequester(videoFocus).focusable()
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         // The sleeve itself, full bleed and blurred, under a dark veil: the page then shows the
         // artwork THROUGH it instead of sitting on a flat black panel — the "liquid glass" backdrop.
         // Off in Settings › Appearance, where it is flat black exactly as the page was before.
-        if (glassBackdrop) {
+        if (glassBackdrop && !hasVideo) {
             // Oversized 1.15× because blur samples what is inside the node: an image exactly the
             // page's size smears its own border inward and leaves a bright rim around the dark page.
             AsyncImage(
@@ -3882,7 +4005,30 @@ private fun TvNowPlayingScreen(
             // title and controls on it stop reading — this keeps only a third of the art showing.
             Box(Modifier.fillMaxSize().background(SpotifyBlack.copy(alpha = 0.72f)))
         }
-    Row(Modifier.fillMaxSize()) {
+
+        // The picture of the music video, full screen: the video is what the page is for, so it takes
+        // the whole of it, cropped to the page's shape rather than framed inside it.
+        if (hasVideo) {
+            PlayerSurface(
+                player = player,
+                surfaceType = SURFACE_TYPE_SURFACE_VIEW,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .resizeWithContentScale(
+                            contentScale = ContentScale.Crop,
+                            sourceSizeDp = presentationState.videoSizeDp,
+                        ),
+            )
+            if (presentationState.coverSurface) {
+                // The picture is still preparing: black rather than the page behind it showing
+                // through, so a music video opens on its own picture and not on the sleeve.
+                Box(Modifier.fillMaxSize().background(Color.Black))
+            }
+        }
+    // The controls over the picture, drawn only while they are up: composed while hidden they would
+    // still be focusable, and a press meant for the picture would move a control nobody can see.
+    if (controlsVisible) Row(Modifier.fillMaxSize()) {
         Column(
             Modifier
                 .weight(1f)
