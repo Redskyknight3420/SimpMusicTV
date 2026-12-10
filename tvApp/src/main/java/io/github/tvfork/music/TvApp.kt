@@ -46,6 +46,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -70,8 +71,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -96,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.maxrave.common.Config
+import com.maxrave.common.VIDEO_QUALITY
 import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
 import com.maxrave.domain.data.model.browse.album.Track
@@ -129,6 +133,7 @@ import com.maxrave.simpmusic.ui.icon.DarkMode
 import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
 import com.maxrave.simpmusic.ui.icon.Home
+import com.maxrave.simpmusic.ui.icon.HighQuality
 import com.maxrave.simpmusic.ui.icon.Info
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
 import com.maxrave.simpmusic.ui.icon.Logout
@@ -430,6 +435,9 @@ fun TvApp(viewModel: SharedViewModel) {
     // Whether the app is to play video instead of audio: the player page draws the picture when the
     // track IS a video and this is on. Settings › YouTube writes the same value.
     val videoMode by viewModel.getVideo.collectAsStateWithLifecycle()
+    // The quality of a music video's picture, the app's own setting: the stream of the next song is
+    // resolved with it, so a pick here is what the picture it opens in is made of.
+    val videoQuality by settingsViewModel.videoQuality.collectAsStateWithLifecycle()
     val queueFlow = remember(viewModel) { viewModel.getQueueDataState() }
     val queue by queueFlow.collectAsStateWithLifecycle()
     val menuFocus = remember { FocusRequester() }
@@ -859,6 +867,11 @@ fun TvApp(viewModel: SharedViewModel) {
                         glassBackdrop = glassBackdrop == TRUE,
                         nowPlayingPill = nowPlayingPill == TRUE,
                         videoInsteadOfAudio = videoMode,
+                        // The picture's own quality, which the app's stream is resolved with: a
+                        // music video is watched at the one picked here, and it applies to the next
+                        // song — the one playing was resolved before the pick.
+                        videoQuality = videoQuality.orEmpty(),
+                        onSetVideoQuality = { settingsViewModel.changeVideoQuality(it) },
                         themeId = themeId.orEmpty(),
                         pageFocus = pageFocus,
                         // Painted at once as well as stored, so the pages behind the picker are
@@ -1284,6 +1297,7 @@ private fun TvSettingsScreen(
     glassBackdrop: Boolean,
     nowPlayingPill: Boolean,
     videoInsteadOfAudio: Boolean,
+    videoQuality: String,
     themeId: String,
     pageFocus: FocusRequester,
     onSetTheme: (String) -> Unit,
@@ -1291,11 +1305,14 @@ private fun TvSettingsScreen(
     onToggleGlassBackdrop: (Boolean) -> Unit,
     onToggleNowPlayingPill: (Boolean) -> Unit,
     onToggleVideoInsteadOfAudio: (Boolean) -> Unit,
+    onSetVideoQuality: (String) -> Unit,
     onOpenAccount: () -> Unit,
     onLogOut: () -> Unit,
 ) {
     var showCountries by remember { mutableStateOf(false) }
     var showThemes by remember { mutableStateOf(false) }
+    // The picture-quality picker, over the page the way the other two are.
+    var showQualities by remember { mutableStateOf(false) }
     // The country just picked, and the dialog that offers to restart for it. NOTHING is written
     // until Restart is chosen: Cancel has to leave the country that was there before the pick, so
     // there is nothing to undo — the pick simply never happened.
@@ -1312,8 +1329,8 @@ private fun TvSettingsScreen(
     // A picker or the restart dialog closed and took the focus it held with it: the page behind asks
     // for it back, or the D-pad has nowhere to go — the rows still draw and the page still scrolls,
     // but no press reaches any of them.
-    LaunchedEffect(showCountries, showThemes, showRestart) {
-        if (!showCountries && !showThemes && !showRestart) {
+    LaunchedEffect(showCountries, showThemes, showRestart, showQualities) {
+        if (!showCountries && !showThemes && !showRestart && !showQualities) {
             delay(120)
             runCatching { firstFocus.requestFocus() }
         }
@@ -1322,7 +1339,7 @@ private fun TvSettingsScreen(
 
     // A picker covers the page, so the rows behind it are not composed: they would still be focusable
     // under it, and a press would move a switch nobody could see while the picker was open.
-    if (!showCountries && !showThemes) {
+    if (!showCountries && !showThemes && !showQualities) {
     LazyColumn(
         Modifier.fillMaxSize().background(SpotifyBlack),
         contentPadding = PaddingValues(start = 56.dp, end = 56.dp, top = 120.dp, bottom = 48.dp),
@@ -1395,6 +1412,17 @@ private fun TvSettingsScreen(
         }
         item {
             TvSettingRow(
+                // The picture is streamed at this quality, so 1080p set here is a sharper one than
+                // the 720p the app opens with. It is the phone app's own setting; the song already
+                // playing was resolved before the pick, so it takes effect on the next video.
+                title = "Video quality",
+                subtitle = if (videoQuality.isBlank()) "720p" else videoQuality,
+                icon = SimpIcons.HighQuality,
+                onClick = { showQualities = true },
+            )
+        }
+        item {
+            TvSettingRow(
                 title = "Location",
                 // A pick is asked for, not announced as something the TV did behind the user's back.
                 subtitle = if (country.isBlank()) "Select your country" else tvCountryName(country),
@@ -1435,6 +1463,19 @@ private fun TvSettingsScreen(
                 showThemes = false
             },
             onDismiss = { showThemes = false },
+        )
+    }
+
+    if (showQualities) {
+        TvQualityPicker(
+            selected = videoQuality,
+            onSelect = {
+                // Stored through the app's own setting, so the stream resolved for the next video
+                // is the one picked here.
+                onSetVideoQuality(it)
+                showQualities = false
+            },
+            onDismiss = { showQualities = false },
         )
     }
 
@@ -1707,6 +1748,59 @@ private fun TvCountryPicker(
                 icon = if (entry.first == selected) SimpIcons.CheckCircle else SimpIcons.Check,
                 modifier = if (entry.first == TvCountries.first().first) Modifier.focusRequester(firstFocus) else Modifier,
                 onClick = { onSelect(entry.first) },
+            )
+        }
+    }
+}
+
+/**
+ * The qualities a music video's picture can be streamed in, as the phone app's own setting lists them,
+ * with the one in use marked. A pick is stored at once and is what the NEXT video is streamed in — the
+ * one already playing was resolved before it.
+ */
+@Composable
+private fun TvQualityPicker(
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { firstFocus.requestFocus() }
+    }
+    BackHandler(enabled = true) { onDismiss() }
+    LazyColumn(
+        Modifier.fillMaxSize().background(SpotifyBlack),
+        contentPadding = PaddingValues(start = 56.dp, end = 56.dp, top = 120.dp, bottom = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Text("Video quality", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        }
+        item {
+            Text(
+                "The quality the picture of a music video is streamed in. A higher one is sharper and " +
+                    "takes longer to start; a lower one is softer and starts sooner. The video now " +
+                    "playing was streamed before this pick, so it changes with the next one.",
+                color = SpotifySubtext,
+                fontSize = 16.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        items(VIDEO_QUALITY.items) { quality ->
+            val label = quality.toString()
+            TvSettingRow(
+                title = label,
+                subtitle = if (label == selected) "Used for the next video" else "Available",
+                icon = if (label == selected) SimpIcons.CheckCircle else SimpIcons.Check,
+                modifier =
+                    if (label == VIDEO_QUALITY.items.first().toString()) {
+                        Modifier.focusRequester(firstFocus)
+                    } else {
+                        Modifier
+                    },
+                onClick = { onSelect(label) },
             )
         }
     }
@@ -3931,6 +4025,21 @@ private fun TvNowPlayingScreen(
                 translatedTextStyle = TextStyle(color = Color.White, fontSize = 13.sp),
             )
         }
+        // The controls lie over the picture, so they need a dark ground of their own: white words on a
+        // bright frame of a music video are unreadable, and this fades from the picture at the top to a
+        // black floor under every control below it — which is what makes the title, the bar and the
+        // transport legible whatever the video shows behind them.
+        if (picture && controlsVisible) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)),
+                        ),
+                    ),
+            )
+        }
     // The controls over the picture, drawn only while they are up: composed while hidden they would
     // still be focusable, and a press meant for the picture would move a control nobody can see.
     if (controlsVisible) Row(Modifier.fillMaxSize()) {
@@ -3969,10 +4078,27 @@ private fun TvNowPlayingScreen(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(176.dp).clip(RoundedCornerShape(4.dp)),
                 )
-                Column(Modifier.padding(bottom = 8.dp)) {
+                Column(
+                    Modifier
+                        .padding(bottom = 8.dp)
+                        // Over a music video the words sit on the picture itself, so they carry a
+                        // dark panel of their own: a white title over a bright frame of the video is
+                        // the one thing that cannot be read. A song has its own sleeve there, so no
+                        // panel is drawn for it — the words stay exactly as they were.
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (picture) Color.Black.copy(alpha = 0.50f) else Color.Transparent)
+                        .padding(
+                            start = if (picture) 16.dp else 0.dp,
+                            end = if (picture) 16.dp else 0.dp,
+                            top = if (picture) 10.dp else 0.dp,
+                            bottom = if (picture) 10.dp else 8.dp,
+                        ),
+                ) {
                     Text(
                         "PLAYING FROM YOUR LIBRARY",
-                        color = SpotifySubtext,
+                        // Brighter over a video: the grey of the page reads as a smudge on a
+                        // bright frame, and a white line is what the panel behind makes legible.
+                        color = if (picture) Color.White.copy(alpha = 0.72f) else SpotifySubtext,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -3981,13 +4107,28 @@ private fun TvNowPlayingScreen(
                         color = Color.White,
                         fontSize = 34.sp,
                         fontWeight = FontWeight.Bold,
+                        // A black edge under the letters too: a bright sky in the video behind the
+                        // title would otherwise swallow it, and the panel alone cannot cover every one.
+                        style =
+                            if (picture) {
+                                TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 10f))
+                            } else {
+                                LocalTextStyle.current
+                            },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 6.dp),
                     )
                     Text(
                         artistLabel,
-                        color = SpotifySubtext,
+                        // Same reason as the line above: the name is read on the video too.
+                        color = if (picture) Color.White.copy(alpha = 0.88f) else SpotifySubtext,
+                        style =
+                            if (picture) {
+                                TextStyle(shadow = Shadow(Color.Black, Offset(1f, 1f), 8f))
+                            } else {
+                                LocalTextStyle.current
+                            },
                         fontSize = 13.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
