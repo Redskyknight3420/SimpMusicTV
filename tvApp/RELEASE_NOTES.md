@@ -6,8 +6,10 @@ D-pad alone reaches every page, every card and every control, and each of them d
 ## What is in it
 
 - **Home** — the shelves, the hero, and Play all on a row.
-- **Search** — one query, then Songs, Albums and Artists in their own tabs. An artist opens a page of
-  their top songs and albums; an album opens its songs.
+- **Search** — one query, then Songs, Videos, Albums and Artists in their own tabs. An artist opens a
+  page of their top songs and albums; an album opens its songs.
+- **Music videos** — a video from the Videos tab plays with its picture where the sleeve was, and
+  Settings › YouTube has the switch to play video instead of audio for any track that has one.
 - **Library** — your YouTube library when signed in; the country's popular playlists, albums, artists
   and podcasts when you are not, with a tagline saying so.
 - **Playlists, artists and albums** — each on a page of its own, every row playable.

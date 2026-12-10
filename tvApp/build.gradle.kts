@@ -125,11 +125,7 @@ dependencies {
     implementation(libs.koin.compose)
     implementation(libs.koin.compose.viewmodel)
     implementation(libs.androidx.lifecycle.runtimeCompose)
-    implementation(libs.navigation.compose)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
 
-    // The picture of a music video is a Media3 Compose surface over the session player, and that
-    // surface is the library's own Compose UI rather than the View it replaced on a phone.
-    implementation(libs.media3.compose)
 }

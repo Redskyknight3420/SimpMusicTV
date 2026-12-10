@@ -53,7 +53,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -95,17 +94,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-// The picture of a music video is drawn by Media3's own Compose surface: the player the music comes
-// out of is the thing to show, and a player of the page's own would be a second stream.
-import androidx.media3.common.C
-import androidx.media3.common.Player
-import androidx.media3.common.Tracks
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.compose.PlayerSurface
-import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
-import androidx.media3.ui.compose.modifiers.resizeWithContentScale
-import androidx.media3.ui.compose.state.rememberPresentationState
-import androidx.navigation.compose.rememberNavController
 import coil3.compose.AsyncImage
 import com.maxrave.common.Config
 import com.maxrave.domain.manager.DataStoreManager
@@ -116,6 +104,7 @@ import com.maxrave.domain.data.model.home.HomeItem
 import com.maxrave.domain.data.model.searchResult.songs.SongsResult
 import com.maxrave.domain.data.model.searchResult.albums.AlbumsResult
 import com.maxrave.domain.data.model.searchResult.artists.ArtistsResult
+import com.maxrave.domain.data.model.searchResult.videos.VideosResult
 import com.maxrave.domain.data.model.streams.TimeLine
 import com.maxrave.domain.data.model.streams.YouTubeWatchEndpoint
 import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
@@ -127,48 +116,36 @@ import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.repository.SongRepository
 import com.maxrave.domain.utils.Resource
 import com.maxrave.domain.utils.toTrack
+import com.maxrave.simpmusic.expect.ui.MediaPlayerViewWithSubtitle
 import com.maxrave.simpmusic.expect.ui.PlatformWebView
 import com.maxrave.simpmusic.expect.ui.createWebViewCookieManager
 import com.maxrave.simpmusic.expect.ui.rememberWebViewState
 import com.maxrave.simpmusic.ui.component.LyricsView
 import com.maxrave.simpmusic.ui.icon.Add
 import com.maxrave.simpmusic.ui.icon.ArrowBackIosNew
-import com.maxrave.simpmusic.ui.icon.AutoGraph
 import com.maxrave.simpmusic.ui.icon.Check
 import com.maxrave.simpmusic.ui.icon.CheckCircle
 import com.maxrave.simpmusic.ui.icon.DarkMode
 import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
-import com.maxrave.simpmusic.ui.icon.Groups
 import com.maxrave.simpmusic.ui.icon.Home
 import com.maxrave.simpmusic.ui.icon.Info
-import com.maxrave.simpmusic.ui.icon.Insights
 import com.maxrave.simpmusic.ui.icon.LibraryMusic
 import com.maxrave.simpmusic.ui.icon.Logout
 import com.maxrave.simpmusic.ui.icon.Lyrics
 import com.maxrave.simpmusic.ui.icon.Movie
-import com.maxrave.simpmusic.ui.icon.Notifications
 import com.maxrave.simpmusic.ui.icon.Pause
 import com.maxrave.simpmusic.ui.icon.Person
 import com.maxrave.simpmusic.ui.icon.PlayArrow
 import com.maxrave.simpmusic.ui.icon.QueueMusic
-import com.maxrave.simpmusic.ui.icon.ReceiptLong
 import com.maxrave.simpmusic.ui.icon.Repeat
 import com.maxrave.simpmusic.ui.icon.Search
-import com.maxrave.simpmusic.ui.icon.Sensors
 import com.maxrave.simpmusic.ui.icon.Settings
 import com.maxrave.simpmusic.ui.icon.Shuffle
 import com.maxrave.simpmusic.ui.icon.SimpIcons
 import com.maxrave.simpmusic.ui.icon.SkipNext
 import com.maxrave.simpmusic.ui.icon.SkipPrevious
 import com.maxrave.simpmusic.ui.icon.Tune
-import com.maxrave.simpmusic.ui.navigation.destination.home.AnalyticsDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.ListenTogetherDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.NotificationDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.RadioBuilderDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.SettingsDestination
-import com.maxrave.simpmusic.ui.navigation.destination.home.WrappedDestination
-import com.maxrave.simpmusic.ui.navigation.destination.library.MixForYouDestination
 import com.maxrave.simpmusic.expect.openUrl
 import com.maxrave.simpmusic.extension.findActivity
 import com.maxrave.simpmusic.viewModel.HomeViewModel
@@ -186,7 +163,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
-import org.koin.core.qualifier.named
 
 // The colours every page is drawn with, as snapshot state rather than constants: the theme is a
 // setting of the TV, and one picked there has to repaint the whole shell at once instead of waiting
@@ -444,45 +420,16 @@ fun TvApp(viewModel: SharedViewModel) {
     // artist's own page.
     var openArtist by remember { mutableStateOf<TvArtistRef?>(null) }
     var openAlbum by remember { mutableStateOf<TvAlbumRef?>(null) }
-    // The pages of the phone's that the TV shell has none of its own for: Analytics, Wrapped,
-    // Mix for you, Radio, Listen together, Notifications and the phone's own Settings screen. Those
-    // live in the phone's navigation graph and keep their phone layout; the TV has no bottom bar, so
-    // each one is opened by name from the TV's own Settings page.
-    val phoneNavController = rememberNavController()
-    var phoneOpen by rememberSaveable { mutableStateOf(false) }
-    var phoneStart by remember { mutableStateOf<Any>(SettingsDestination) }
-    // Same gates as the phone's tabs: Analytics and Wrapped need local tracking, and Mix for you a
-    // YouTube sign-in.
-    val isLocalTracking by viewModel.getLocalTrackingEnabled().collectAsStateWithLifecycle(DataStoreManager.FALSE)
-    val isYouTubeLoggedIn by viewModel.getYouTubeLoggedIn().collectAsStateWithLifecycle(DataStoreManager.FALSE)
-    val showAnalytics = isLocalTracking == TRUE
-    val showMixForYou = isYouTubeLoggedIn == TRUE
 
     val nowPlaying by viewModel.nowPlayingState.collectAsStateWithLifecycle()
     val controls by viewModel.controllerState.collectAsStateWithLifecycle()
-    val timeline by viewModel.timeline.collectAsStateWithLifecycle()
+    // The position is NOT read here, on the shell: its timeline moves every second the music plays, and
+    // a value read at the top re-runs the whole shell that often — Home's shelves and cards included,
+    // which is what made the pages feel slow while a song was on. The player page reads it itself.
     val screenData by viewModel.nowPlayingScreenData.collectAsStateWithLifecycle()
-    // The player the page draws the picture of: the app's own, the one the music already comes out
-    // of — a player of the page's own would be a second stream over the first.
-    val player: Player = koinInject(named(Config.MAIN_PLAYER))
-    // Whether what is playing has a picture. A music video does, and then the page is the video with
-    // the controls over it; a song has none, and the page stays the sheet of controls it was.
-    var hasVideo by remember { mutableStateOf(false) }
-    DisposableEffect(player) {
-        val tracksListener =
-            object : Player.Listener {
-                override fun onTracksChanged(tracks: Tracks) {
-                    hasVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
-                }
-            }
-        player.addListener(tracksListener)
-        // Read once as well: a page composed mid-song hears no track change of its own, so it would
-        // open on the sheet over a video that is already playing behind it.
-        tracksListener.onTracksChanged(player.currentTracks)
-        onDispose { player.removeListener(tracksListener) }
-    }
-    // "Play music videos": the phone app's own setting, so the TV reads and writes the same one.
-    val playVideo by settingsViewModel.playVideoInsteadOfAudio.collectAsStateWithLifecycle()
+    // Whether the app is to play video instead of audio: the player page draws the picture when the
+    // track IS a video and this is on. Settings › YouTube writes the same value.
+    val videoMode by viewModel.getVideo.collectAsStateWithLifecycle()
     val queueFlow = remember(viewModel) { viewModel.getQueueDataState() }
     val queue by queueFlow.collectAsStateWithLifecycle()
     val menuFocus = remember { FocusRequester() }
@@ -664,13 +611,28 @@ fun TvApp(viewModel: SharedViewModel) {
         showNowPlaying = true
     }
 
-    // A page of the phone's, opened in the phone's own graph over the TV shell. The graph starts at
-    // the page asked for, so nothing is navigated before that graph exists — a navigate on a
-    // controller with no graph of its own throws, and the page never opened at all.
-    val openPhonePage: (Any) -> Unit = { destination ->
-        phoneStart = destination
-        phoneOpen = true
+    // A music video: the same route as a song, but the item is loaded as a VIDEO, and the app's own
+    // "watch video instead of audio" setting is written FIRST — the stream is chosen from it while the
+    // item loads, so a video pressed while it is off would come back as audio only. It stays on, as it
+    // does on the phone, until Settings › YouTube turns it back off.
+    val playVideo: (Track) -> Unit = { track ->
+        scope.launch {
+            dataStoreManager.setWatchVideoInsteadOfPlayingAudio(true)
+            handler.reset()
+            handler.setQueueData(
+                QueueData.Data(
+                    listTracks = arrayListOf(track),
+                    firstPlayedTrack = track,
+                    playlistId = "RDAMVM${track.videoId}",
+                    playlistName = track.title,
+                    playlistType = PlaylistType.RADIO,
+                ),
+            )
+            handler.loadMediaItem(track, Config.VIDEO_CLICK)
+        }
+        showNowPlaying = true
     }
+
     val playPlaylist: (List<Track>, Int, String, String?, String?) -> Unit =
         { tracks, index, title, playlistId, continuation ->
             if (tracks.isNotEmpty() && index in tracks.indices) {
@@ -770,20 +732,14 @@ fun TvApp(viewModel: SharedViewModel) {
     BackHandler(enabled = !showNowPlaying && openAlbum == null && openArtist != null) {
         openArtist = null
     }
-    // Registered after the pages above, so a Back meets it first: a page of the phone's sits over the
-    // whole shell, and a press meant to leave it closed a TV page hidden behind it instead.
-    BackHandler(enabled = !showNowPlaying && phoneOpen) {
-        if (!phoneNavController.popBackStack()) phoneOpen = false
-    }
-    // Neither under a page of the phone's, nor under an artist's or an album's page: those sit over
-    // the section too, so a Back on one of them has to reach that page and not this one's Home.
+    // Neither under an artist's nor an album's page: those sit over the section too, so a Back on one
+    // of them has to reach that page and not this one's Home.
     BackHandler(
         enabled =
             !showNowPlaying &&
                 openPlaylist == null &&
                 openArtist == null &&
                 openAlbum == null &&
-                !phoneOpen &&
                 !showAccountPage &&
                 section != TvSection.Home,
     ) {
@@ -798,7 +754,6 @@ fun TvApp(viewModel: SharedViewModel) {
                 openPlaylist == null &&
                 openArtist == null &&
                 openAlbum == null &&
-                !phoneOpen &&
                 !showAccountPage &&
                 !showLogin &&
                 !showExitConfirm,
@@ -846,7 +801,6 @@ fun TvApp(viewModel: SharedViewModel) {
                 openPlaylist == null &&
                 openArtist == null &&
                 openAlbum == null &&
-                !phoneOpen &&
                 !showAccountPage &&
                 // Nothing of Home is focusable while the question is up: the cards behind it would
                 // still take a press, and the answer would be given by a card nobody can see.
@@ -873,6 +827,7 @@ fun TvApp(viewModel: SharedViewModel) {
                         viewModel = searchViewModel,
                         pageFocus = pageFocus,
                         onPlayTrack = playTrack,
+                        onPlayVideo = playVideo,
                         onOpenAlbum = { album -> openAlbum = album },
                         onOpenArtist = { artist -> openArtist = artist },
                     )
@@ -903,13 +858,9 @@ fun TvApp(viewModel: SharedViewModel) {
                         country = country.orEmpty(),
                         glassBackdrop = glassBackdrop == TRUE,
                         nowPlayingPill = nowPlayingPill == TRUE,
+                        videoInsteadOfAudio = videoMode,
                         themeId = themeId.orEmpty(),
                         pageFocus = pageFocus,
-                        // The phone-only pages, behind the phone's own gates: Analytics and
-                        // Wrapped need local tracking, and Mix for you a YouTube sign-in.
-                        showAnalytics = showAnalytics,
-                        showMixForYou = showMixForYou,
-                        onOpenPhonePage = openPhonePage,
                         // Painted at once as well as stored, so the pages behind the picker are
                         // already in the new colours the moment it closes.
                         onSetTheme = { id ->
@@ -924,12 +875,6 @@ fun TvApp(viewModel: SharedViewModel) {
                             settingsViewModel.changeLocation(code)
                             homeViewModel.getHomeItemList()
                         },
-                        // A music video is watched, so it is played as a video and not only as its
-                        // sound. This is the phone app's own setting, written the same way — and it
-                        // takes effect on the next song, because the stream already playing was
-                        // built before it was changed.
-                        playVideo = playVideo == TRUE,
-                        onTogglePlayVideo = { settingsViewModel.setPlayVideoInsteadOfAudio(it) },
                         onToggleGlassBackdrop = { on ->
                             scope.launch {
                                 dataStoreManager.putString(
@@ -946,6 +891,11 @@ fun TvApp(viewModel: SharedViewModel) {
                                 )
                             }
                         },
+                        // The app's own switch, written by the app's own settings view model, so the
+                        // value the player reads is the one the phone's settings screen would write.
+                        onToggleVideoInsteadOfAudio = { on ->
+                            settingsViewModel.setPlayVideoInsteadOfAudio(on)
+                        },
                         onOpenAccount = {
                             accountPageFirstRun = false
                             showAccountPage = true
@@ -955,22 +905,10 @@ fun TvApp(viewModel: SharedViewModel) {
             }
             }
 
-            // A page of the phone's, over the whole shell: drawn only while it is open, and the TV's
-            // own pages are not composed under it — their cards would still be focusable, and a press
-            // meant for the phone page moved a card nobody could see.
-            if (phoneOpen) {
-                Box(Modifier.fillMaxSize().background(SpotifyBlack)) {
-                    TvPhoneScreens(
-                        navController = phoneNavController,
-                        startDestination = phoneStart,
-                    )
-                }
-            }
-
             // Not while the player is over it: its rows would still be focusable underneath, and a
             // press at the edge of the player landed on a row nobody could see and changed the track.
             // It is read again when the player closes — the page its own Back comes back to.
-            if (!showNowPlaying && !phoneOpen) openPlaylist?.let { page ->
+            if (!showNowPlaying) openPlaylist?.let { page ->
                 TvPlaylistScreen(
                     page = page,
                     pageFocus = pageFocus,
@@ -990,9 +928,8 @@ fun TvApp(viewModel: SharedViewModel) {
             }
 
             // An artist's page, under the bar: their top songs and their albums. Nothing of it is
-            // drawn while an album is over it — its rows would still be focusable underneath — nor
-            // while a page of the phone's covers the whole shell.
-            if (openAlbum == null && !phoneOpen) {
+            // drawn while an album is over it — its rows would still be focusable underneath.
+            if (openAlbum == null) {
                 openArtist?.let { artist ->
                     TvArtistScreen(
                         artist = artist,
@@ -1005,23 +942,21 @@ fun TvApp(viewModel: SharedViewModel) {
             }
 
             // An album's page: the sleeve, the artist, and its songs, each one played from the list.
-            if (!phoneOpen) {
-                openAlbum?.let { album ->
-                    TvAlbumScreen(
-                        album = album,
-                        pageFocus = pageFocus,
-                        onBack = { openAlbum = null },
-                        onPlayTracks = { tracks, index, continuation ->
-                            playPlaylist(tracks, index, album.title, null, continuation)
-                        },
-                    )
-                }
+            openAlbum?.let { album ->
+                TvAlbumScreen(
+                    album = album,
+                    pageFocus = pageFocus,
+                    onBack = { openAlbum = null },
+                    onPlayTracks = { tracks, index, continuation ->
+                        playPlaylist(tracks, index, album.title, null, continuation)
+                    },
+                )
             }
 
             // Not under the account page either: the bar would still be focusable behind a page that
             // covers it, and a press would switch the section without anything changing on screen.
             // Nor behind the question about leaving: its two answers are the whole screen then.
-            if (!showNowPlaying && !phoneOpen && !showAccountPage && !showExitConfirm) {
+            if (!showNowPlaying && !showAccountPage && !showExitConfirm) {
                 TvTopBar(
                     section = section,
                     menuFocus = menuFocus,
@@ -1051,15 +986,9 @@ fun TvApp(viewModel: SharedViewModel) {
                     title = nowPlaying?.mediaItem?.metadata?.title.orEmpty(),
                     artist = nowPlaying?.mediaItem?.metadata?.artist.orEmpty(),
                     artwork = nowPlaying?.mediaItem?.metadata?.artworkUri,
-                    // The picture of a music video, and the player it comes out of: a video is
-                    // watched on this page, so it is the page's ground and the controls lie over it.
-                    player = player,
-                    hasVideo = hasVideo,
                     isPlaying = controls.isPlaying,
                     isLiked = controls.isLiked,
                     isShuffle = controls.isShuffle,
-                    current = timeline.current,
-                    total = timeline.total,
                     queue = queue?.data?.listTracks.orEmpty(),
                     lyricsData = screenData.lyricsData,
                     timelineFlow = viewModel.timeline,
@@ -1097,7 +1026,11 @@ fun TvApp(viewModel: SharedViewModel) {
                         // position in ms was read as "several thousand percent", jumped to the end
                         // of the track, and the player left it — which is the skip to the next
                         // song (or the restart) that the ten-second jump produced.
-                        val length = timeline.total.coerceAtLeast(1L)
+                        //
+                        // Read where it is USED, not on the shell: the flow's value at the moment of
+                        // the press is all this needs, and reading it above re-ran every page of the
+                        // shell once a second while the music played.
+                        val length = viewModel.timeline.value.total.coerceAtLeast(1L)
                         viewModel.onUIEvent(
                             UIEvent.UpdateProgress(position.coerceIn(0L, length) * 100f / length),
                         )
@@ -1107,6 +1040,8 @@ fun TvApp(viewModel: SharedViewModel) {
                     onNext = { send(PlayerEvent.Next) },
                     onQueueItem = { index -> handler.playMediaItemInMediaSource(index) },
                     glassBackdrop = glassBackdrop == TRUE,
+                    isVideo = screenData.isVideo,
+                    shouldShowVideo = videoMode,
                     blackout = blackout,
                     onToggleBlackout = { blackout = !blackout },
                 )
@@ -1348,19 +1283,16 @@ private fun TvSettingsScreen(
     country: String,
     glassBackdrop: Boolean,
     nowPlayingPill: Boolean,
+    videoInsteadOfAudio: Boolean,
     themeId: String,
     pageFocus: FocusRequester,
     onSetTheme: (String) -> Unit,
     onSetCountry: (String) -> Unit,
-    playVideo: Boolean,
-    onTogglePlayVideo: (Boolean) -> Unit,
     onToggleGlassBackdrop: (Boolean) -> Unit,
     onToggleNowPlayingPill: (Boolean) -> Unit,
+    onToggleVideoInsteadOfAudio: (Boolean) -> Unit,
     onOpenAccount: () -> Unit,
     onLogOut: () -> Unit,
-    showAnalytics: Boolean,
-    showMixForYou: Boolean,
-    onOpenPhonePage: (Any) -> Unit,
 ) {
     var showCountries by remember { mutableStateOf(false) }
     var showThemes by remember { mutableStateOf(false) }
@@ -1451,12 +1383,14 @@ private fun TvSettingsScreen(
         }
         item { TvSettingsGroupTitle("YouTube") }
         item {
+            // The app's own "watch video instead of playing audio" switch, which the Search page's
+            // Videos tab turns on by itself: a video that plays as audio has a switch to turn off.
             TvToggleRow(
                 title = "Music videos",
-                subtitle = "Play a music video as a video, full screen, with the controls over it",
+                subtitle = "Play the video instead of the audio, when a track has one",
                 icon = SimpIcons.Movie,
-                checked = playVideo,
-                onCheckedChange = onTogglePlayVideo,
+                checked = videoInsteadOfAudio,
+                onCheckedChange = onToggleVideoInsteadOfAudio,
             )
         }
         item {
@@ -1474,70 +1408,6 @@ private fun TvSettingsScreen(
                 subtitle = BuildConfig.VERSION_NAME,
                 icon = SimpIcons.Info,
                 onClick = { openUrl("https://simpmusic.org") },
-            )
-        }
-        // What the phone app has and the TV shell has no page of its own for: each row opens the
-        // phone's own screen, in the phone's own navigation graph, and Back comes back here. The
-        // gates are the phone's tabs' own, so a feature the phone would hide is hidden here too.
-        item { TvSettingsGroupTitle("From the phone app") }
-        if (showMixForYou) {
-            item {
-                TvSettingRow(
-                    title = "Mix for you",
-                    subtitle = "What YouTube mixes for this account",
-                    icon = SimpIcons.AutoGraph,
-                    onClick = { onOpenPhonePage(MixForYouDestination) },
-                )
-            }
-        }
-        if (showAnalytics) {
-            item {
-                TvSettingRow(
-                    title = "Analytics",
-                    subtitle = "What this TV has been playing",
-                    icon = SimpIcons.Insights,
-                    onClick = { onOpenPhonePage(AnalyticsDestination) },
-                )
-            }
-            item {
-                TvSettingRow(
-                    title = "Wrapped",
-                    subtitle = "The year in listening, as a reel",
-                    icon = SimpIcons.ReceiptLong,
-                    onClick = { onOpenPhonePage(WrappedDestination) },
-                )
-            }
-        }
-        item {
-            TvSettingRow(
-                title = "Radio",
-                subtitle = "A radio from a song, an artist or a mood",
-                icon = SimpIcons.Sensors,
-                onClick = { onOpenPhonePage(RadioBuilderDestination) },
-            )
-        }
-        item {
-            TvSettingRow(
-                title = "Listen together",
-                subtitle = "Listen with other people, in step",
-                icon = SimpIcons.Groups,
-                onClick = { onOpenPhonePage(ListenTogetherDestination) },
-            )
-        }
-        item {
-            TvSettingRow(
-                title = "Notifications",
-                subtitle = "What the app tells you about",
-                icon = SimpIcons.Notifications,
-                onClick = { onOpenPhonePage(NotificationDestination) },
-            )
-        }
-        item {
-            TvSettingRow(
-                title = "The app's settings",
-                subtitle = "Equaliser, playback, downloads — the phone app's own",
-                icon = SimpIcons.Settings,
-                onClick = { onOpenPhonePage(SettingsDestination) },
             )
         }
     }
@@ -2511,12 +2381,17 @@ private fun TvHomeScreen(
             runCatching { heroFocus.requestFocus() }
         }
     }
+    // The hero and the shortcuts over it, built once per response rather than on every recomposition:
+    // the shell above them is recomposed while music plays, and flattening every shelf's contents each
+    // time was work the user paid for in stutter on the way down the page.
     val quick =
-        homeItems
-            .flatMap { it.contents.orEmpty() }
-            .mapNotNull { it }
-            .distinctBy { it.title }
-            .take(8)
+        remember(homeItems) {
+            homeItems
+                .flatMap { it.contents.orEmpty() }
+                .mapNotNull { it }
+                .distinctBy { it.title }
+                .take(8)
+        }
     val hero = quick.firstOrNull()
 
     LazyColumn(
@@ -2616,7 +2491,10 @@ private fun TvHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         contentPadding = PaddingValues(horizontal = 40.dp, vertical = 4.dp),
                     ) {
-                        items(contents) { content ->
+                        // Keyed by what the card IS, not by its place in the row: a shelf that comes
+                        // back with one card more then re-uses every card it already had instead of
+                        // rebuilding the row from that card on, pictures and all.
+                        items(contents, key = { it.browseId ?: it.title }) { content ->
                             TvSquareCard(
                                 title = content.title,
                                 artwork = content.thumbnails.lastOrNull()?.url,
@@ -3117,11 +2995,12 @@ private fun TvSearchScreen(
     viewModel: SearchViewModel,
     pageFocus: FocusRequester,
     onPlayTrack: (Track) -> Unit,
+    onPlayVideo: (Track) -> Unit,
     onOpenAlbum: (TvAlbumRef) -> Unit,
     onOpenArtist: (TvArtistRef) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    // Which of the three lists the results are read as: the search itself is one request for all of
+    // Which of the four lists the results are read as: the search itself is one request for all of
     // them, so moving between the tabs never asks YouTube again.
     var tab by rememberSaveable { mutableStateOf("Songs") }
     val state by viewModel.searchScreenState.collectAsStateWithLifecycle()
@@ -3171,8 +3050,9 @@ private fun TvSearchScreen(
                 Icon(SimpIcons.Search, contentDescription = "Search")
             }
         }
-        // One search, three lists: the songs are played, the albums and the artists are each opened
-        // on a page of their own — an artist's page lists their top songs and their albums.
+        // One search, four lists: the songs are played, the videos are watched, and the albums and the
+        // artists are each opened on a page of their own — an artist's page lists their top songs and
+        // their albums.
         Row(
             Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -3181,6 +3061,7 @@ private fun TvSearchScreen(
             val counts =
                 listOf(
                     "Songs" to state.searchSongsResult.size,
+                    "Videos" to state.searchVideosResult.size,
                     "Albums" to state.searchAlbumsResult.size,
                     "Artists" to state.searchArtistsResult.size,
                 )
@@ -3192,7 +3073,11 @@ private fun TvSearchScreen(
                 )
             }
         }
-        val empty = state.searchSongsResult.isEmpty() && state.searchAlbumsResult.isEmpty() && state.searchArtistsResult.isEmpty()
+        val empty =
+            state.searchSongsResult.isEmpty() &&
+                state.searchVideosResult.isEmpty() &&
+                state.searchAlbumsResult.isEmpty() &&
+                state.searchArtistsResult.isEmpty()
         when {
             tab == "Songs" && state.searchSongsResult.isNotEmpty() ->
                 LazyColumn(
@@ -3200,13 +3085,32 @@ private fun TvSearchScreen(
                     contentPadding = PaddingValues(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(state.searchSongsResult) { result: SongsResult ->
+                    items(state.searchSongsResult, key = { it.videoId }) { result: SongsResult ->
                         val track = result.toTrack()
                         TvTrackRow(
                             title = track.title,
                             artist = track.artists?.joinToString { it.name }.orEmpty(),
                             artwork = track.thumbnails?.lastOrNull()?.url,
                             onClick = { onPlayTrack(track) },
+                        )
+                    }
+                }
+
+            // The videos of the search: the same rows as the songs, played as VIDEO — the player is
+            // asked for the video stream, and the player page draws the picture in the sleeve's place.
+            tab == "Videos" && state.searchVideosResult.isNotEmpty() ->
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(state.searchVideosResult, key = { it.videoId }) { result: VideosResult ->
+                        val track = result.toTrack()
+                        TvTrackRow(
+                            title = track.title,
+                            artist = track.artists?.joinToString { it.name }.orEmpty(),
+                            artwork = track.thumbnails?.lastOrNull()?.url,
+                            onClick = { onPlayVideo(track) },
                         )
                     }
                 }
@@ -3256,7 +3160,7 @@ private fun TvSearchScreen(
             else ->
                 Text(
                     if (empty) {
-                        if (query.isBlank()) "Search songs, albums and artists" else "Nothing found for “$query”"
+                        if (query.isBlank()) "Search songs, videos, albums and artists" else "Nothing found for “$query”"
                     } else {
                         "No ${tab.lowercase()} for “$query”"
                     },
@@ -3805,23 +3709,16 @@ private fun TvPlaylistScreen(
     }
 }
 
-// The surface and the scale that fills the page with the picture are Media3's own experimental Compose
-// UI, which is what draws a player rather than a URL.
-@androidx.annotation.OptIn(UnstableApi::class)
+// The picture of a music video is Media3's own view of the session player, and the controls that call
+// themselves up over it are linked to it: nothing of this page is drawn over the picture but them.
 @Composable
 private fun TvNowPlayingScreen(
     title: String,
     artist: String,
     artwork: Any?,
-    // The player of the app: what a music video's picture comes out of. [hasVideo] says whether it
-    // has one right now, and then the picture takes the page and the controls lie over it.
-    player: Player,
-    hasVideo: Boolean,
     isPlaying: Boolean,
     isLiked: Boolean,
     isShuffle: Boolean,
-    current: Long,
-    total: Long,
     queue: List<Track>,
     lyricsData: NowPlayingScreenData.LyricsData?,
     timelineFlow: StateFlow<TimeLine>,
@@ -3840,10 +3737,25 @@ private fun TvNowPlayingScreen(
     onNext: () -> Unit,
     onQueueItem: (Int) -> Unit,
     glassBackdrop: Boolean,
+    // A music video: the track HAS a video and the app is set to play it, so the picture takes the
+    // sleeve's place on the page.
+    isVideo: Boolean,
+    shouldShowVideo: Boolean,
     blackout: Boolean,
     onToggleBlackout: () -> Unit,
 ) {
     val pageScope = rememberCoroutineScope()
+    // The position, read HERE and not passed down from the shell: it moves every second the music
+    // plays, and a value read at the top of the shell re-ran every page of it that often — Home's
+    // shelves and cards included, which is what made the app feel slow with a song on. Only this page
+    // asks for it, so only this page is recomposed when it moves.
+    val timeline by timelineFlow.collectAsStateWithLifecycle()
+    // Shouted once a track, not once a second: the page is recomposed on every tick above.
+    val artistLabel = remember(artist) { artist.uppercase() }
+    // A music video is ON the page and not beside the controls: the picture takes the whole of it, and
+    // the controls lie over it. [isVideo] says the track has a picture, [shouldShowVideo] that the app
+    // is set to play it.
+    val picture = isVideo && shouldShowVideo
     // The queue's button, the lyrics' button and the first row of each: a panel that opens covers the
     // controls, and a panel that closes takes the focus it held with it — so the page has to carry the
     // focus INTO a panel and then hand it BACK. A focus left nowhere is the page where "nothing
@@ -3890,22 +3802,21 @@ private fun TvNowPlayingScreen(
     // them back, and they go again a few seconds after the last press — so a video is watched, and
     // operated only when the user asks to operate it. A song has no picture to watch, so there the
     // controls stay exactly as they were.
-    var controlsVisible by remember(hasVideo) { mutableStateOf(!hasVideo) }
+    var controlsVisible by remember(picture) { mutableStateOf(!picture) }
     // Bumped by every press, so the timer below starts again from that press rather than from the
     // moment the controls were called up — the controls never leave while they are being used.
     var controlsTick by remember { mutableStateOf(0) }
     // The page itself holds the focus while the picture is bare: a press that lands with nothing
     // focused reaches nothing, so the controls could never be called back at all.
     val videoFocus = remember { FocusRequester() }
-    val presentationState = rememberPresentationState(player)
-    LaunchedEffect(hasVideo, controlsVisible, controlsTick, showQueue, showLyrics, blackout) {
-        if (hasVideo && controlsVisible && !showQueue && !showLyrics && !blackout) {
+    LaunchedEffect(picture, controlsVisible, controlsTick, showQueue, showLyrics, blackout) {
+        if (picture && controlsVisible && !showQueue && !showLyrics && !blackout) {
             delay(4_000)
             controlsVisible = false
         }
     }
-    LaunchedEffect(hasVideo, controlsVisible) {
-        if (hasVideo && !controlsVisible) {
+    LaunchedEffect(picture, controlsVisible) {
+        if (picture && !controlsVisible) {
             // After the controls have gone, so the page it hands the focus to is the one drawn.
             delay(60)
             runCatching { videoFocus.requestFocus() }
@@ -3948,13 +3859,13 @@ private fun TvNowPlayingScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(if (hasVideo) Color.Black else SpotifyBlack)
+            .background(if (picture) Color.Black else SpotifyBlack)
             // Every press of the remote reaches the page before the control it lands on: that is what
             // wakes the controls, and what keeps them up while the user works them. The press that
             // wakes them is the only one they take — it is consumed, so the control it was aimed at
             // is not pressed as well by the same press.
             .then(
-                if (hasVideo) {
+                if (picture) {
                     Modifier.onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown) {
                             controlsTick++
@@ -3976,7 +3887,7 @@ private fun TvNowPlayingScreen(
             // the D-pad moves between, and a page focusable behind them would be one more step on
             // the way to each control.
             .then(
-                if (hasVideo && !controlsVisible) {
+                if (picture && !controlsVisible) {
                     Modifier.focusRequester(videoFocus).focusable()
                 } else {
                     Modifier
@@ -3986,7 +3897,7 @@ private fun TvNowPlayingScreen(
         // The sleeve itself, full bleed and blurred, under a dark veil: the page then shows the
         // artwork THROUGH it instead of sitting on a flat black panel — the "liquid glass" backdrop.
         // Off in Settings › Appearance, where it is flat black exactly as the page was before.
-        if (glassBackdrop && !hasVideo) {
+        if (glassBackdrop && !picture) {
             // Oversized 1.15× because blur samples what is inside the node: an image exactly the
             // page's size smears its own border inward and leaves a bright rim around the dark page.
             AsyncImage(
@@ -4007,24 +3918,18 @@ private fun TvNowPlayingScreen(
         }
 
         // The picture of the music video, full screen: the video is what the page is for, so it takes
-        // the whole of it, cropped to the page's shape rather than framed inside it.
-        if (hasVideo) {
-            PlayerSurface(
-                player = player,
-                surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .resizeWithContentScale(
-                            contentScale = ContentScale.Crop,
-                            sourceSizeDp = presentationState.videoSizeDp,
-                        ),
+        // the whole of it — and the controls that call themselves up lie over it, not beside it.
+        if (picture) {
+            MediaPlayerViewWithSubtitle(
+                modifier = Modifier.fillMaxSize(),
+                playerName = Config.MAIN_PLAYER,
+                // No subtitle track over a music video: the words are the lyrics panel's.
+                shouldShowSubtitle = false,
+                timelineState = timeline,
+                isInPipMode = false,
+                mainTextStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                translatedTextStyle = TextStyle(color = Color.White, fontSize = 13.sp),
             )
-            if (presentationState.coverSurface) {
-                // The picture is still preparing: black rather than the page behind it showing
-                // through, so a music video opens on its own picture and not on the sleeve.
-                Box(Modifier.fillMaxSize().background(Color.Black))
-            }
         }
     // The controls over the picture, drawn only while they are up: composed while hidden they would
     // still be focusable, and a press meant for the picture would move a control nobody can see.
@@ -4055,6 +3960,9 @@ private fun TvNowPlayingScreen(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
             ) {
+                // The sleeve, on the page and over the picture too: a music video's picture is the
+                // page's ground, and this row is the controls over it — one surface of the player is
+                // all a video can be drawn on, so the sleeve is what the row shows.
                 AsyncImage(
                     model = artwork,
                     contentDescription = null,
@@ -4078,7 +3986,7 @@ private fun TvNowPlayingScreen(
                         modifier = Modifier.padding(top = 6.dp),
                     )
                     Text(
-                        artist.uppercase(),
+                        artistLabel,
                         color = SpotifySubtext,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -4089,8 +3997,8 @@ private fun TvNowPlayingScreen(
             }
             Spacer(Modifier.height(22.dp))
             TvSeekBar(
-                current = current,
-                total = total,
+                current = timeline.current,
+                total = timeline.total,
                 onSeek = onSeek,
                 modifier =
                     Modifier
@@ -4103,8 +4011,8 @@ private fun TvNowPlayingScreen(
                 Modifier.fillMaxWidth().padding(top = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(formatTime(current), color = SpotifySubtext, fontSize = 12.sp)
-                Text(formatTime(total), color = SpotifySubtext, fontSize = 12.sp)
+                Text(formatTime(timeline.current), color = SpotifySubtext, fontSize = 12.sp)
+                Text(formatTime(timeline.total), color = SpotifySubtext, fontSize = 12.sp)
             }
             Spacer(Modifier.height(16.dp))
             Row(
@@ -4372,7 +4280,7 @@ private fun TvNowPlayingScreen(
                         // Back to milliseconds for this screen's seek: a line comes out of the
                         // renderer as 0..100 of the track, and onSeek is what the page takes.
                         onLineClick = { fraction ->
-                            onSeek((fraction / 100f * total.toFloat()).toLong())
+                            onSeek((fraction / 100f * timeline.total.toFloat()).toLong())
                         },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         showScrollShadows = false,
