@@ -991,6 +991,22 @@ fun TvApp(viewModel: SharedViewModel) {
                         showAccountPage = true
                     },
                     onOpenNowPlaying = { showNowPlaying = true },
+                    // On Home, Down goes back INTO the page: its first card is the hero, which
+                    // scrolls away, and the bar was left pointing at a card that no longer exists —
+                    // "up to the menu, and the page cannot be scrolled down again". The page is
+                    // scrolled back to the top first, so the card the focus is handed to is drawn.
+                    onDown =
+                        if (section == TvSection.Home) {
+                            {
+                                scope.launch {
+                                    runCatching { homeListState.animateScrollToItem(0) }
+                                    delay(80)
+                                    runCatching { pageFocus.requestFocus() }
+                                }
+                            }
+                        } else {
+                            null
+                        },
                 )
             }
 
@@ -1949,13 +1965,31 @@ private fun TvTopBar(
     onSelect: (TvSection) -> Unit,
     onOpenAccount: () -> Unit,
     onOpenNowPlaying: () -> Unit,
+    // What a Down from the bar does on the page it is over, when that page cannot be reached by the
+    // D-pad alone: Home's first card scrolls away, and the bar was asked to reach a card that no
+    // longer exists. Null leaves every arrow to the D-pad's own search, as every other page does.
+    onDown: (() -> Unit)? = null,
 ) {
     Box(
         Modifier
             .fillMaxWidth()
             .height(92.dp)
             .background(SpotifyBlack)
-            .padding(horizontal = 56.dp),
+            .padding(horizontal = 56.dp)
+            .then(
+                if (onDown != null) {
+                    Modifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                            onDown()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         if (hasNowPlaying && showNowPlayingPill) {
             TvNowPlayingPill(
