@@ -131,6 +131,10 @@ kotlin {
             api(projects.common)
             api(projects.domain)
             implementation(projects.data)
+            // Home reads the client's own cookie to know when the stored sign-in has reached it: on a
+            // cold start the client holds none for a moment, and the page it drew in that moment was
+            // the signed-out one under a signed-in avatar (see HomeViewModel.awaitSignedInClient).
+            implementation(projects.kotlinYtmusicScraper)
 
             // Last.fm (gated: real scrobbler for full builds, no-op stub for FOSS builds).
             // `api` rather than `implementation` so :androidApp can hand it the credentials from

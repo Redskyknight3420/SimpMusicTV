@@ -12,6 +12,7 @@ import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
 import com.maxrave.domain.repository.HomeRepository
 import com.maxrave.domain.utils.Resource
+import com.maxrave.kotlinytmusicscraper.YouTube
 import com.maxrave.logger.Logger
 import com.maxrave.simpmusic.viewModel.base.BaseViewModel
 import kotlinx.coroutines.Job
@@ -34,9 +35,15 @@ import simpmusic.composeapp.generated.resources.new_release
 import simpmusic.composeapp.generated.resources.song
 import simpmusic.composeapp.generated.resources.view_count
 
+// How long Home waits for the stored sign-in to reach the YouTube client, and how often it looks.
+// A TV takes a second or two; past the cap the page is fetched as it is, signed out or not.
+private const val SIGN_IN_READY_WAIT_MS = 5_000L
+private const val SIGN_IN_READY_POLL_MS = 100L
+
 class HomeViewModel(
     private val dataStoreManager: DataStoreManager,
     private val homeRepository: HomeRepository,
+    private val youTube: YouTube,
 ) : BaseViewModel() {
     private val _homeItemList: MutableStateFlow<List<HomeItem>> =
         MutableStateFlow(arrayListOf())
@@ -183,6 +190,27 @@ class HomeViewModel(
         }
     }
 
+    /**
+     * Waits until the stored sign-in has reached the YouTube client before Home is asked for.
+     *
+     * The cookie is moved from DataStore into the client by a collector of its own, started with the
+     * app: on a cold start the client sits without one for a moment, and Home asked for its page in
+     * that moment. The page that came back was the signed-out one, and nothing asked again — so a TV
+     * opened again later drew a signed-in avatar over a Home with nothing of the account in it (no
+     * library, no mixes), until the user signed in once more and the cookie changed under it.
+     *
+     * A session that never arrives must not hold Home back either, so the wait is bounded: nothing is
+     * stored means nothing to wait for, and past [SIGN_IN_READY_WAIT_MS] the page is fetched as it is.
+     */
+    private suspend fun awaitSignedInClient() {
+        if (dataStoreManager.cookie.first().isEmpty()) return
+        var waited = 0L
+        while (youTube.cookie.isNullOrEmpty() && waited < SIGN_IN_READY_WAIT_MS) {
+            delay(SIGN_IN_READY_POLL_MS)
+            waited += SIGN_IN_READY_POLL_MS
+        }
+    }
+
     fun getHomeItemList(params: String? = null) {
         loading.value = true
         _homeListState.value = ListState.LOADING
@@ -195,6 +223,7 @@ class HomeViewModel(
         homeJob?.cancel()
         homeJob =
             viewModelScope.launch {
+                awaitSignedInClient()
                 combine(
                     homeRepository.getHomeData(
                         params,
