@@ -1,7 +1,20 @@
 name: Build Android TV APK
 
+# On every push to dev as well, the way the phone's build runs: the TV module is what this fork
+# ships, and a change that only the TV fails to compile must not wait for a dispatch to be noticed.
+# Its `tv-debug-apk` artifact is the APK to install.
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - 'dev'
+    paths-ignore:
+      - 'README.md'
+      - 'fastlane/**'
+      - 'assets/**'
+      - '.github/**/*.md'
+      - '.github/FUNDING.yml'
+      - '.github/ISSUE_TEMPLATE/**'
 
 permissions:
   contents: read
