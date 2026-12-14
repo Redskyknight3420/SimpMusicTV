@@ -1,0 +1,103 @@
+name: Publish Android TV beta
+
+# A beta for testers: the debug APKs of the commit this is run on — the TV app, and the phone app it
+# takes "Play on TV" from — on ONE release that always holds the newest beta.
+#
+# It is marked as a pre-release, so GitHub never calls it "the latest" and the app's own update check
+# (a stable release) never offers it to anyone else. Testers watch this repository's Releases and
+# install the APKs from the `beta` one:
+# https://github.com/Redskyknight3420/SimpMusicTV/releases/tag/beta
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  beta:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: 'recursive'
+          # The notes list what changed since the beta before this one, which is a commit further back.
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: "microsoft"
+          cache: 'gradle'
+
+      # A runner starts without a debug key and AGP generates one of its own: every beta would then be
+      # signed with a different key, and the next one would not install over it ("signatures do not
+      # match") — a tester would lose the sign-in and settings they were testing with. The key kept
+      # here is the same on every debug build, in this workflow and in the two others that build one.
+      - name: Keep the debug key between runs
+        uses: actions/cache@v4
+        with:
+          # Both places AGP looks for it, whichever Android SDK home the runner has.
+          path: |
+            ~/.android
+            /usr/local/lib/android/sdk/.android
+          key: android-debug-key-v1
+
+      - name: Build the TV debug APK (FOSS)
+        run: ./gradlew :tvApp:assembleDebug -PisFullBuild=false
+      - name: Build the phone debug APK (FOSS)
+        run: ./gradlew :androidApp:assembleDebug -PisFullBuild=false
+
+      - name: Name the APKs for the beta
+        run: |
+          sha=$(git rev-parse --short HEAD)
+          cp tvApp/build/outputs/apk/debug/*.apk "SimpMusic-TV-beta-$sha.apk"
+          cp androidApp/build/outputs/apk/debug/*.apk "SimpMusic-beta-$sha.apk"
+          ls -l SimpMusic-TV-beta-"$sha".apk SimpMusic-beta-"$sha".apk
+          echo "sha=$sha" >> "$GITHUB_ENV"
+
+      - name: Publish the beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ env.sha }}
+        run: |
+          # What the beta before this one was built from, kept at the end of the release's own notes:
+          # the release's tag is the same on every beta, so nothing else remembers it. Read only when
+          # there is a release yet — the very first beta has none, and a failed lookup must not fail it.
+          base=""
+          if gh release view beta >/dev/null 2>&1; then
+            base=$(gh release view beta --json body --jq .body |
+              sed -n 's/.*<!-- built from \([0-9a-f]*\) -->.*/\1/p')
+          fi
+          {
+            printf 'Test builds of SimpMusic TV and its phone app, built from `%s` on the `dev` branch.\n\n' "$SHA"
+            printf 'Install them over the last beta to keep your sign-in and settings — every debug build is signed with the same key.\n\n'
+            printf '## What changed\n\n'
+            if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+              if [ -n "$(git log -1 --pretty=%h "$base..HEAD")" ]; then
+                git log -40 --pretty='- %s (`%h`)' "$base..HEAD"
+              else
+                printf 'Nothing since the last beta.\n'
+              fi
+            else
+              printf 'The first beta.\n'
+            fi
+            printf '\n## Install\n\n'
+            printf '1. Download `SimpMusic-TV-beta-%s.apk` below, and `SimpMusic-beta-%s.apk` for the phone\n' "$SHA" "$SHA"
+            printf '   the TV takes "Play on TV" from — both must be this build.\n'
+            printf '2. Install: `adb install -r SimpMusic-TV-beta-%s.apk`, or open the file on the TV.\n' "$SHA"
+            printf '3. It is a debug build and a pre-release: the app never offers it as an update.\n'
+            printf '\n<!-- built from %s -->\n' "$SHA"
+          } > notes.md
+
+          # One APK, the newest: the release keeps the tag, and the one beta before this is dropped.
+          if gh release view beta >/dev/null 2>&1; then
+            gh release view beta --json assets --jq '.assets[].name' | while read -r name; do
+              if [ -n "$name" ]; then
+                gh release delete-asset beta "$name" --yes
+              fi
+            done
+            gh release edit beta --title "SimpMusic TV beta" --notes-file notes.md --prerelease
+            gh release upload beta "SimpMusic-TV-beta-$SHA.apk" "SimpMusic-beta-$SHA.apk"
+          else
+            gh release create beta "SimpMusic-TV-beta-$SHA.apk" "SimpMusic-beta-$SHA.apk" \
+              --title "SimpMusic TV beta" --notes-file notes.md --prerelease
+          fi
