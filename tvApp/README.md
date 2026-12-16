@@ -33,12 +33,11 @@ lyrics, downloads, equalizer, Listen Together, Wrapped, comments, settings and t
 
 ## Try a beta
 
-Push to `dev`, then run **Publish Android TV beta** in Actions: it builds both debug APKs of that
-commit — the TV app, and the phone app the TV takes "Play on TV" from — and puts them on one release
-that always holds the newest beta.
+Run **Publish Android TV beta** in Actions: it builds the TV debug APK of the commit it runs on and
+puts it on one release that always holds the newest beta.
 
 - Download: https://github.com/Redskyknight3420/SimpMusicTV/releases/tag/beta
-  (`SimpMusic-TV-beta-<commit>.apk` and `SimpMusic-beta-<commit>.apk`).
+  (`SimpMusic-TV-beta-<commit>.apk`).
 - Install over the last beta or release: every debug build is signed with the same key, so your sign-in
   and settings stay. `adb install -r SimpMusic-TV-beta-<commit>.apk`.
 - It is a pre-release: GitHub never calls it "the latest", and the app's own update check (a stable

@@ -1,11 +1,11 @@
 name: Publish Android TV beta
 
-# A beta for testers: the debug APKs of the commit this is run on — the TV app, and the phone app it
-# takes "Play on TV" from — on ONE release that always holds the newest beta.
+# A beta for testers: the debug APK of the commit this is run on, on ONE release that always holds
+# the newest beta. Only the TV app is built here — the phone app is not.
 #
 # It is marked as a pre-release, so GitHub never calls it "the latest" and the app's own update check
 # (a stable release) never offers it to anyone else. Testers watch this repository's Releases and
-# install the APKs from the `beta` one:
+# install the APK from the `beta` one:
 # https://github.com/Redskyknight3420/SimpMusicTV/releases/tag/beta
 on:
   workflow_dispatch:
@@ -31,7 +31,7 @@ jobs:
       # A runner starts without a debug key and AGP generates one of its own: every beta would then be
       # signed with a different key, and the next one would not install over it ("signatures do not
       # match") — a tester would lose the sign-in and settings they were testing with. The key kept
-      # here is the same on every debug build, in this workflow and in the two others that build one.
+      # here is the same on every debug build, in this workflow and in the one that builds the TV's.
       - name: Keep the debug key between runs
         uses: actions/cache@v4
         with:
@@ -43,20 +43,16 @@ jobs:
 
       - name: Build the TV debug APK (FOSS)
         run: ./gradlew :tvApp:assembleDebug -PisFullBuild=false
-      - name: Build the phone debug APK (FOSS)
-        run: ./gradlew :androidApp:assembleDebug -PisFullBuild=false
 
-      - name: Name the APKs for the beta
+      - name: Name the APK for the beta
         run: |
           sha=$(git rev-parse --short HEAD)
-          # One APK each, but the build directory can hold more than one file for a variant (a split,
-          # an unaligned copy): take the one the build wrote first and show what was there.
+          # One APK, but the build directory can hold more than one file for a variant (a split, an
+          # unaligned copy): take the one the build wrote first and show what was there.
           tv=(tvApp/build/outputs/apk/debug/*.apk)
-          phone=(androidApp/build/outputs/apk/debug/*.apk)
-          ls -l "${tv[@]}" "${phone[@]}"
+          ls -l "${tv[@]}"
           cp "${tv[0]}" "SimpMusic-TV-beta-$sha.apk"
-          cp "${phone[0]}" "SimpMusic-beta-$sha.apk"
-          ls -l SimpMusic-TV-beta-"$sha".apk SimpMusic-beta-"$sha".apk
+          ls -l SimpMusic-TV-beta-"$sha".apk
           echo "sha=$sha" >> "$GITHUB_ENV"
 
       - name: Publish the beta
@@ -73,8 +69,8 @@ jobs:
               sed -n 's/.*<!-- built from \([0-9a-f]*\) -->.*/\1/p')
           fi
           {
-            printf 'Test builds of SimpMusic TV and its phone app, built from `%s` on the `dev` branch.\n\n' "$SHA"
-            printf 'Install them over the last beta to keep your sign-in and settings — every debug build is signed with the same key.\n\n'
+            printf 'A test build of SimpMusic TV, built from `%s` on the `dev` branch.\n\n' "$SHA"
+            printf 'Install it over the last beta to keep your sign-in and settings — every debug build is signed with the same key.\n\n'
             printf '## What changed\n\n'
             if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
               if [ -n "$(git log -1 --pretty=%h "$base..HEAD")" ]; then
@@ -86,8 +82,7 @@ jobs:
               printf 'The first beta.\n'
             fi
             printf '\n## Install\n\n'
-            printf '1. Download `SimpMusic-TV-beta-%s.apk` below, and `SimpMusic-beta-%s.apk` for the phone\n' "$SHA" "$SHA"
-            printf '   the TV takes "Play on TV" from — both must be this build.\n'
+            printf '1. Download `SimpMusic-TV-beta-%s.apk` below.\n' "$SHA"
             printf '2. Install: `adb install -r SimpMusic-TV-beta-%s.apk`, or open the file on the TV.\n' "$SHA"
             printf '3. It is a debug build and a pre-release: the app never offers it as an update.\n'
             printf '\n<!-- built from %s -->\n' "$SHA"
@@ -101,8 +96,8 @@ jobs:
               fi
             done
             gh release edit beta --title "SimpMusic TV beta" --notes-file notes.md --prerelease
-            gh release upload beta "SimpMusic-TV-beta-$SHA.apk" "SimpMusic-beta-$SHA.apk"
+            gh release upload beta "SimpMusic-TV-beta-$SHA.apk"
           else
-            gh release create beta "SimpMusic-TV-beta-$SHA.apk" "SimpMusic-beta-$SHA.apk" \
+            gh release create beta "SimpMusic-TV-beta-$SHA.apk" \
               --title "SimpMusic TV beta" --notes-file notes.md --prerelease
           fi

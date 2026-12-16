@@ -17,18 +17,10 @@ name: Build desktop packages (cross-OS via Conveyor)
 #    `.dmg`, which Sequoia treats more leniently — that's the UX we want
 #    to preserve.
 
+# This fork builds the TV app on every push (`tv.yml`, `tv-beta.yml`); the desktop packages
+# are built only when this workflow is run.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - 'dev'
-    paths-ignore:
-      - 'README.md'
-      - 'fastlane/**'
-      - 'assets/**'
-      - '.github/**/*.md'
-      - '.github/FUNDING.yml'
-      - '.github/ISSUE_TEMPLATE/**'
 
 permissions:
   contents: write
