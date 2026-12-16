@@ -49,8 +49,13 @@ jobs:
       - name: Name the APKs for the beta
         run: |
           sha=$(git rev-parse --short HEAD)
-          cp tvApp/build/outputs/apk/debug/*.apk "SimpMusic-TV-beta-$sha.apk"
-          cp androidApp/build/outputs/apk/debug/*.apk "SimpMusic-beta-$sha.apk"
+          # One APK each, but the build directory can hold more than one file for a variant (a split,
+          # an unaligned copy): take the one the build wrote first and show what was there.
+          tv=(tvApp/build/outputs/apk/debug/*.apk)
+          phone=(androidApp/build/outputs/apk/debug/*.apk)
+          ls -l "${tv[@]}" "${phone[@]}"
+          cp "${tv[0]}" "SimpMusic-TV-beta-$sha.apk"
+          cp "${phone[0]}" "SimpMusic-beta-$sha.apk"
           ls -l SimpMusic-TV-beta-"$sha".apk SimpMusic-beta-"$sha".apk
           echo "sha=$sha" >> "$GITHUB_ENV"
 
