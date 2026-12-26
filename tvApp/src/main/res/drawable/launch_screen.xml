@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What the TV shows from the moment the app's window opens, before Compose has drawn its first frame:
+  the mark, centred on the app's black. On a TV the wait between tapping the app and the first drawn
+  page is a second or two, and a plain black rectangle for that long reads as an app that never came
+  up. The live splash takes over the moment it is drawn, with the same mark in the same place, so the
+  two are one screen.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@android:color/black" />
+    <item
+        android:width="196dp"
+        android:height="196dp"
+        android:gravity="center"
+        android:drawable="@drawable/tv_icon" />
+</layer-list>

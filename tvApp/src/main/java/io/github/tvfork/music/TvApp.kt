@@ -2,8 +2,13 @@ package io.github.tvfork.music
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -304,6 +309,10 @@ private const val SPLASH_MIN_MS = 700L
 private const val SPLASH_MAX_MS = 6_000L
 private const val SPLASH_POLL_MS = 120L
 private const val SPLASH_FADE_MS = 420
+
+// How long the splash waits before it says the load is a slow one. A splash that only spins after
+// this long has stopped telling a slow network from an app that has gone nowhere.
+private const val SPLASH_SLOW_MS = 3_000L
 
 // A handed-over song ("Play on TV") waits this long for the queue to say how long the song is before
 // its position is written; one whose length never arrives plays from the start instead of hanging.
@@ -1412,6 +1421,28 @@ private fun TvPlayOnTvDialog(
  */
 @Composable
 private fun TvSplashScreen(modifier: Modifier = Modifier) {
+    // The mark breathes from the first frame, so the screen is moving the instant it is drawn —
+    // a still picture of a logo is what a stalled app looks like, whatever is spinning beside it.
+    val pulse = rememberInfiniteTransition(label = "splashPulse")
+    val scale by pulse.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "splashScale",
+    )
+    val glow by pulse.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1_400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "splashGlow",
+    )
+    // A wait that has outlasted a slow network has to look like the app working, not like a screen
+    // that gave up: this line says so once the spinner has been on for a while.
+    var slowLoad by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(SPLASH_SLOW_MS)
+        slowLoad = true
+    }
     Box(
         modifier.fillMaxSize().background(SpotifyBlack),
         contentAlignment = Alignment.Center,
@@ -1433,7 +1464,14 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
             Image(
                 painter = painterResource(R.drawable.tv_icon),
                 contentDescription = null,
-                modifier = Modifier.size(196.dp),
+                modifier =
+                    Modifier
+                        .size(196.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            alpha = glow
+                        },
             )
             Text(
                 "SimpMusic",
@@ -1453,6 +1491,14 @@ private fun TvSplashScreen(modifier: Modifier = Modifier) {
                 strokeWidth = 3.dp,
                 modifier = Modifier.padding(top = 30.dp).size(30.dp),
             )
+            if (slowLoad) {
+                Text(
+                    "Still loading — the network is slower than usual, the app is working on it",
+                    color = SpotifySubtext,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 14.dp),
+                )
+            }
         }
     }
 }

@@ -4,9 +4,13 @@
         AppCompat is required by the shared UI's share and open-link helpers. Pinned dark because a
         television is a dark room: the first frame is black before Compose paints the page, and a light
         flash across the panel is worse there than anywhere else.
+
+        The window background is the app's mark on that black rather than the black alone: it is what
+        a viewer sees in the second or two before the first Compose frame is drawn, and an empty
+        screen for that long looks like an app that did not open.
     -->
     <style name="Theme.SimpMusicTV" parent="Theme.AppCompat.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowBackground">@drawable/launch_screen</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowActionModeOverlay">true</item>

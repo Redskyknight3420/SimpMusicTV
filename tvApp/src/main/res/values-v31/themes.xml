@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        Android 12 and up draws its own starting window before the app is even created, from these
+        two attributes: the same mark on the same black the app's own launch screen and splash use,
+        so the three of them read as one screen coming up rather than as three different ones. Below
+        12 the window background in values/themes.xml is what is shown instead.
+    -->
+    <style name="Theme.SimpMusicTV" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch_screen</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/tv_icon</item>
+    </style>
+</resources>
