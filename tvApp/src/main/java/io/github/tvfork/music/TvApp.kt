@@ -63,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -171,6 +172,7 @@ import com.maxrave.simpmusic.viewModel.UIEvent
 import com.maxrave.simpmusic.ui.screen.login.WELCOME_ACCOUNT_NAME_KEY
 import com.maxrave.simpmusic.ui.screen.login.WELCOME_ACCOUNT_THUMB_KEY
 import com.maxrave.simpmusic.ui.screen.login.WELCOME_SEEN_KEY
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
@@ -329,6 +331,15 @@ private const val TV_MATCH_FRAME_RATE_KEY = "tv_match_frame_rate"
 // lists the shows popular there — YouTube's chart carries a podcast shelf in the US alone.
 private const val TV_PODCASTS_PAGE = "FEmusic_podcasts"
 
+// The account's own library, one YouTube page per chip. Each answers for the signed-in account
+// with a grid of what is in its library: its playlists, its liked albums, the artists it follows,
+// and its shows. The signed-out page lists the country instead, from the chart and the podcasts
+// page above.
+private const val TV_LIBRARY_PLAYLISTS_PAGE = "FEmusic_liked_playlists"
+private const val TV_LIBRARY_ALBUMS_PAGE = "FEmusic_liked_albums"
+private const val TV_LIBRARY_ARTISTS_PAGE = "FEmusic_library_corpus_artists"
+private const val TV_LIBRARY_PODCASTS_PAGE = "FEmusic_library_non_music_audio_list"
+
 // The theme the TV is drawn in: read at launch so the pages come back in the colours they were left in.
 private const val TV_THEME_KEY = "tv_theme"
 
@@ -400,6 +411,24 @@ private fun Content.toLibraryCard(): TvLibraryCardItem? {
         id.startsWith("UC") -> TvLibraryCardItem(title, thumbnails.lastOrNull()?.url, browseId = id)
         id.startsWith("MPSPP") -> TvLibraryCardItem(title, thumbnails.lastOrNull()?.url, browseId = id)
         else -> TvLibraryCardItem(title, thumbnails.lastOrNull()?.url, playlistId = id)
+    }
+}
+
+/**
+ * A card for one item of the account's own library: a playlist, a liked album, a followed artist
+ * or a podcast show. The library pages send each kind as its own browse, so the id decides which
+ * page a card opens — an artist's channel and an album's sleeve are pages of their own, while a
+ * playlist is the queue its own page builds.
+ */
+private fun Content.toLibraryCardOfAccount(): TvLibraryCardItem? {
+    val artwork = thumbnails.lastOrNull()?.url
+    val browse = browseId
+    return when {
+        browse == null -> playlistId?.let { TvLibraryCardItem(title, artwork, playlistId = it) }
+        browse.startsWith("UC") -> TvLibraryCardItem(title, artwork, browseId = browse)
+        browse.startsWith("MPRE") -> TvLibraryCardItem(title, artwork, browseId = browse)
+        browse.startsWith("MPSPP") -> TvLibraryCardItem(title, artwork, browseId = browse)
+        else -> TvLibraryCardItem(title, artwork, playlistId = playlistId ?: browse)
     }
 }
 
@@ -723,9 +752,15 @@ fun TvApp(viewModel: SharedViewModel) {
     // background has been found signed out with the account still stored — SessionGuard puts back
     // whatever was lost, and the page is asked for again when it does.
     val sessionGuard: SessionGuard = koinInject()
+    // Bumped when the sign-in was put back, so the library asks for the account's pages again: they
+    // were read before the cookie reached the client, and answered as an empty library.
+    var libraryTick by remember { mutableStateOf(0) }
     LifecycleStartEffect(sessionGuard) {
         scope.launch {
-            if (sessionGuard.restore()) homeViewModel.getHomeItemList()
+            if (sessionGuard.restore()) {
+                homeViewModel.getHomeItemList()
+                libraryTick++
+            }
         }
         onStopOrDispose { }
     }
@@ -919,12 +954,12 @@ fun TvApp(viewModel: SharedViewModel) {
                     TvLibraryScreen(
                         viewModel = homeViewModel,
                         signedIn = accountName.orEmpty().isNotBlank(),
+                        refreshTick = libraryTick,
                         // The TV's own country, by its code and by its name: the chips list what
                         // YouTube features there, and the page names the country it answered for.
                         countryCode = country.orEmpty(),
                         countryName = tvCountryName(country.orEmpty()),
                         pageFocus = pageFocus,
-                        onOpenContent = openContent,
                         onOpenCard = openCard,
                         onLogIn = {
                             accountPageFirstRun = false
@@ -3035,10 +3070,10 @@ private fun TvSquareCard(
 private fun TvLibraryScreen(
     viewModel: HomeViewModel,
     signedIn: Boolean,
+    refreshTick: Int,
     countryCode: String,
     countryName: String,
     pageFocus: FocusRequester,
-    onOpenContent: (Content) -> Unit,
     onOpenCard: (TvLibraryCardItem) -> Unit,
     onLogIn: () -> Unit,
 ) {
@@ -3057,6 +3092,52 @@ private fun TvLibraryScreen(
             viewModel.exploreChart(countryCode.ifBlank { "ZZ" })
         }
     }
+
+    // Signed in, each chip is the account's own YouTube page for it: its playlists, its liked
+    // albums, the artists it follows, its shows. Home's shelves are NOT the library — they are the
+    // mixes YouTube recommends, and they carry nothing the account saved — so the library is read
+    // from the library's own pages instead.
+    val accountCards = remember { mutableStateMapOf<String, List<TvLibraryCardItem>>() }
+    val accountLoaded = remember { mutableStateMapOf<String, Boolean>() }
+    LaunchedEffect(signedIn, refreshTick) {
+        if (!signedIn) return@LaunchedEffect
+        // These pages answer for whoever the YouTube client is signed in as, and on a cold start the
+        // stored cookie reaches the client a moment after the app does: read then, they answer as an
+        // empty library rather than as an error. The same wait Home takes is taken here first.
+        viewModel.awaitSignedInClient()
+        accountCards.clear()
+        accountLoaded.clear()
+        val pages =
+            mapOf(
+                "Playlists" to TV_LIBRARY_PLAYLISTS_PAGE,
+                "Albums" to TV_LIBRARY_ALBUMS_PAGE,
+                "Artists" to TV_LIBRARY_ARTISTS_PAGE,
+                "Podcasts" to TV_LIBRARY_PODCASTS_PAGE,
+            )
+        // One request per chip, all together: a page that is slow must not hold the others back.
+        coroutineScope {
+            pages.forEach { (chip, browseId) ->
+                launch {
+                    homeRepository.getBrowsePage(browseId, null, "Song").collect { result ->
+                        accountCards[chip] =
+                            if (result is Resource.Success) {
+                                result.data?.contents.orEmpty()
+                                    // A song is not a card here: the chips list what a playlist, an
+                                    // album, an artist or a show carries.
+                                    .filter { it.videoId == null }
+                                    .mapNotNull { it.toLibraryCardOfAccount() }
+                                    .distinctBy { it.title to (it.playlistId ?: it.browseId) }
+                            } else {
+                                emptyList()
+                            }
+                        accountLoaded[chip] = true
+                    }
+                }
+            }
+        }
+    }
+    val accountCardsNow = accountCards[selectedFilter].orEmpty()
+    val accountLoading = accountCardsNow.isEmpty() && accountLoaded[selectedFilter] != true
 
     // The podcasts page is a browse of its own, and the only page that lists the shows popular in
     // the country: YouTube's chart carries a podcast shelf in the US alone.
@@ -3080,31 +3161,6 @@ private fun TvLibraryScreen(
             podcastsLoading = false
         }
     }
-    // The chip picks a SHELF, not one long list of everything: YouTube's own library response
-    // already groups its contents under a title each (Playlists, Albums, Artists, Podcasts), and the
-    // chips were drawn but never read — pressing one changed nothing at all.
-    //
-    // Matched on the singular of the chip's own name, so "Artists" finds "Artists" and not a shelf
-    // called "Related artists". A shelf YouTube did not send falls back to everything, so the chip
-    // still does something rather than emptying the grid.
-    val contents =
-        remember(homeItems, selectedFilter) {
-            val singular = selectedFilter.dropLastWhile { it == 's' }
-            val chips = listOf("Playlists", "Albums", "Artists", "Podcasts")
-            val shelf =
-                homeItems.firstOrNull { it.title.contains(singular, ignoreCase = true) }
-                    // Nothing YouTube named the way the chip is: the shelf at the chip's own place
-                    // in the row, so pressing a chip always moves the page. A chip that only
-                    // changed its own highlight — which is what this did — was a dead button.
-                    ?: homeItems.getOrNull(chips.indexOf(selectedFilter).coerceAtLeast(0))
-            val fromShelf = shelf?.contents.orEmpty().filterNotNull()
-            val all =
-                homeItems
-                    .flatMap { it.contents.orEmpty() }
-                    .filterNotNull()
-                    .distinctBy { it.title }
-            (if (fromShelf.isNotEmpty()) fromShelf else all).take(30)
-        }
 
     // The country's chart cards. Its album shelf is left out: an album's own page is not the
     // playlist page these cards open, and the albums chip lists the country's releases instead.
@@ -3220,7 +3276,7 @@ private fun TvLibraryScreen(
             }
         }
         when {
-            signedIn && loading && contents.isEmpty() ->
+            signedIn && accountLoading ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = SpotifyGreen)
                 }
@@ -3230,7 +3286,7 @@ private fun TvLibraryScreen(
                     CircularProgressIndicator(color = SpotifyGreen)
                 }
 
-            signedIn && contents.isEmpty() ->
+            signedIn && accountCardsNow.isEmpty() ->
                 Text("Nothing in your library yet", fontSize = 20.sp, color = SpotifySubtext)
 
             !signedIn && cards.isEmpty() ->
@@ -3245,11 +3301,11 @@ private fun TvLibraryScreen(
                     contentPadding = PaddingValues(bottom = 32.dp),
                 ) {
                     if (signedIn) {
-                        gridItems(contents) { content ->
+                        gridItems(accountCardsNow) { card ->
                             TvLibraryCard(
-                                title = content.title,
-                                artwork = content.thumbnails.lastOrNull()?.url,
-                                onClick = { onOpenContent(content) },
+                                title = card.title,
+                                artwork = card.artwork,
+                                onClick = { onOpenCard(card) },
                             )
                         }
                     } else {

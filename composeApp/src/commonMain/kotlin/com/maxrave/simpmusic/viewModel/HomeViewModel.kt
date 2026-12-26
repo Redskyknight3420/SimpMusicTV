@@ -199,10 +199,14 @@ class HomeViewModel(
      * opened again later drew a signed-in avatar over a Home with nothing of the account in it (no
      * library, no mixes), until the user signed in once more and the cookie changed under it.
      *
+     * The TV's Library tab calls this too before it asks for the account's own library pages: those
+     * are answered for whoever the YouTube client is signed in as, and a missing cookie reads as an
+     * empty library rather than as an error.
+     *
      * A session that never arrives must not hold Home back either, so the wait is bounded: nothing is
      * stored means nothing to wait for, and past [SIGN_IN_READY_WAIT_MS] the page is fetched as it is.
      */
-    private suspend fun awaitSignedInClient() {
+    suspend fun awaitSignedInClient() {
         if (dataStoreManager.cookie.first().isEmpty()) return
         var waited = 0L
         while (youTube.cookie.isNullOrEmpty() && waited < SIGN_IN_READY_WAIT_MS) {
