@@ -112,11 +112,8 @@ kotlin {
             implementation(libs.androidx.webkit)
 
             // The extractor the scraper uses, read here only to keep its login off (ExtractorSession).
-            // Already in the app through the scraper and adds no new binary; its protobuf-java is
-            // dropped the way the scraper drops it, so Brave's protobuf-javalite stays the only one.
-            implementation(libs.pipepipe.extractor) {
-                exclude(group = "com.google.protobuf", module = "protobuf-java")
-            }
+            // Already in the app through the scraper and adds no new binary.
+            implementation(libs.pipepipe.extractor)
         }
         commonMain.dependencies {
             implementation(libs.runtime)
@@ -970,6 +967,14 @@ aboutLibraries {
         // Configure the duplication rule, to match "duplicates" with
         duplicationRule = com.mikepenz.aboutlibraries.plugin.DuplicateRule.SIMPLE
     }
+}
+
+// PipePipe brings com.google.protobuf:protobuf-java (full) while Brave brings
+// com.google.protobuf:protobuf-javalite. Both occupy the com.google.protobuf.* namespace and
+// trigger DEX duplicate-class failures. Drop the full variant here too, the way the scraper
+// module's own build does, so Brave's javalite is the one copy in the app.
+configurations.all {
+    exclude(group = "com.google.protobuf", module = "protobuf-java")
 }
 
 // Wire BuildKonfig output as input to AGP ArtProfile prepare tasks.
