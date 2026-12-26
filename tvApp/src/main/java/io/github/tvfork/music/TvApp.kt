@@ -313,6 +313,7 @@ private const val PLAY_ON_TV_POLL_MS = 200L
 // every row here is one of these — a switch the TV reads, not a list of the phone's options.
 private const val TV_GLASS_BACKDROP_KEY = "tv_glass_backdrop"
 private const val TV_NOW_PLAYING_PILL_KEY = "tv_now_playing_pill"
+private const val TV_MATCH_FRAME_RATE_KEY = "tv_match_frame_rate"
 
 // The podcasts page: YouTube Music's own discovery page for the country, and the only page that
 // lists the shows popular there — YouTube's chart carries a podcast shelf in the US alone.
@@ -486,6 +487,10 @@ fun TvApp(viewModel: SharedViewModel) {
         .collectAsStateWithLifecycle(initialValue = TRUE)
     val nowPlayingPill by dataStoreManager
         .getString(TV_NOW_PLAYING_PILL_KEY)
+        .collectAsStateWithLifecycle(initialValue = TRUE)
+    // Frame-rate matching for a music video: on by default, off is a row in Settings.
+    val matchFrameRate by dataStoreManager
+        .getString(TV_MATCH_FRAME_RATE_KEY)
         .collectAsStateWithLifecycle(initialValue = TRUE)
     // "Who's listening?" on a first launch, and the account page the profile pill opens later.
     var showAccountPage by rememberSaveable { mutableStateOf(false) }
@@ -714,6 +719,13 @@ fun TvApp(viewModel: SharedViewModel) {
         }
         onStopOrDispose { }
     }
+
+    // A music video on this screen: the TV's display is put into the mode the video was made for
+    // (see MatchFrameRate.kt) while it plays in picture, and put back as it was when it leaves.
+    MatchFrameRateEffect(
+        enabled = showNowPlaying && screenData.isVideo && videoMode && matchFrameRate == TRUE,
+        videoId = nowPlaying?.track?.videoId,
+    )
 
     // An artist's card and a podcast show's card carry no playlist button, so their own page is
     // what holds their songs or episodes: read it, and start what it carries.
@@ -961,6 +973,15 @@ fun TvApp(viewModel: SharedViewModel) {
                         // value the player reads is the one the phone's settings screen would write.
                         onToggleVideoInsteadOfAudio = { on ->
                             settingsViewModel.setPlayVideoInsteadOfAudio(on)
+                        },
+                        matchFrameRate = matchFrameRate == TRUE,
+                        onToggleMatchFrameRate = { on ->
+                            scope.launch {
+                                dataStoreManager.putString(
+                                    TV_MATCH_FRAME_RATE_KEY,
+                                    if (on) TRUE else DataStoreManager.FALSE,
+                                )
+                            }
                         },
                         onOpenAccount = {
                             accountPageFirstRun = false
@@ -1451,6 +1472,7 @@ private fun TvSettingsScreen(
     glassBackdrop: Boolean,
     nowPlayingPill: Boolean,
     videoInsteadOfAudio: Boolean,
+    matchFrameRate: Boolean,
     videoQuality: String,
     themeId: String,
     pageFocus: FocusRequester,
@@ -1459,6 +1481,7 @@ private fun TvSettingsScreen(
     onToggleGlassBackdrop: (Boolean) -> Unit,
     onToggleNowPlayingPill: (Boolean) -> Unit,
     onToggleVideoInsteadOfAudio: (Boolean) -> Unit,
+    onToggleMatchFrameRate: (Boolean) -> Unit,
     onSetVideoQuality: (String) -> Unit,
     onOpenAccount: () -> Unit,
     onLogOut: () -> Unit,
@@ -1573,6 +1596,15 @@ private fun TvSettingsScreen(
                 subtitle = if (videoQuality.isBlank()) "720p" else videoQuality,
                 icon = SimpIcons.HighQuality,
                 onClick = { showQualities = true },
+            )
+        }
+        item {
+            TvToggleRow(
+                title = "Match frame rate",
+                subtitle = "Switch the TV to a video's own frame rate while a music video plays",
+                icon = SimpIcons.Speed,
+                checked = matchFrameRate,
+                onCheckedChange = onToggleMatchFrameRate,
             )
         }
         item {
