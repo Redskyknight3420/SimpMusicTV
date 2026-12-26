@@ -110,6 +110,10 @@ kotlin {
 
             // Login WebViews: startUpWebView moves Chromium startup off the main thread
             implementation(libs.androidx.webkit)
+
+            // The extractor the scraper uses, read here only to keep its login off (ExtractorSession).
+            // Already in the app through the scraper; this adds no new binary.
+            implementation(libs.pipepipe.extractor)
         }
         commonMain.dependencies {
             implementation(libs.runtime)
