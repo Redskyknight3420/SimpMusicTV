@@ -96,6 +96,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.maxrave.common.Config
@@ -158,6 +159,7 @@ import com.maxrave.simpmusic.viewModel.HomeViewModel
 import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
 import com.maxrave.simpmusic.viewModel.SearchViewModel
 import com.maxrave.simpmusic.viewModel.SettingsViewModel
+import com.maxrave.simpmusic.utils.SessionGuard
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import com.maxrave.simpmusic.viewModel.UIEvent
 import com.maxrave.simpmusic.ui.screen.login.WELCOME_ACCOUNT_NAME_KEY
@@ -700,6 +702,17 @@ fun TvApp(viewModel: SharedViewModel) {
                 playOnTvAsk = request
             }
         }
+    }
+
+    // The sign-in, checked every time the TV comes back to the app: a running instance left in the
+    // background has been found signed out with the account still stored — SessionGuard puts back
+    // whatever was lost, and the page is asked for again when it does.
+    val sessionGuard: SessionGuard = koinInject()
+    LifecycleStartEffect(sessionGuard) {
+        scope.launch {
+            if (sessionGuard.restore()) homeViewModel.getHomeItemList()
+        }
+        onStopOrDispose { }
     }
 
     // An artist's card and a podcast show's card carry no playlist button, so their own page is

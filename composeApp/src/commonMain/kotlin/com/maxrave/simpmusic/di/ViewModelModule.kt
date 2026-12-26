@@ -33,6 +33,7 @@ import com.maxrave.simpmusic.viewModel.AutoEqViewModel
 import com.maxrave.simpmusic.viewModel.SettingsViewModel
 import com.maxrave.simpmusic.viewModel.SharedViewModel
 import com.maxrave.simpmusic.viewModel.SongSelectionViewModel
+import com.maxrave.simpmusic.utils.SessionGuard
 import com.maxrave.simpmusic.viewModel.TasteViewModel
 import com.maxrave.simpmusic.viewModel.WrappedViewModel
 import org.koin.core.module.dsl.viewModel
@@ -70,6 +71,8 @@ val viewModelModule =
         // Only one of these resolves on a given platform: Desktop binds the host repository, Android the
         // sender. Koin resolves dependencies when a ViewModel is created, not when it is declared.
         viewModel { LoginSyncHostViewModel(get()) }
+        // Keeps the running app's sign-in in step with the one that is stored (SessionGuard).
+        single { SessionGuard(get(), get(), get()) }
         viewModel { LoginSyncSenderViewModel(get(), get()) }
         viewModel { LibrarySyncHostViewModel(get()) }
         viewModel { LibrarySyncPhoneViewModel(get()) }
