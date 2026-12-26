@@ -112,8 +112,11 @@ kotlin {
             implementation(libs.androidx.webkit)
 
             // The extractor the scraper uses, read here only to keep its login off (ExtractorSession).
-            // Already in the app through the scraper; this adds no new binary.
-            implementation(libs.pipepipe.extractor)
+            // Already in the app through the scraper and adds no new binary; its protobuf-java is
+            // dropped the way the scraper drops it, so Brave's protobuf-javalite stays the only one.
+            implementation(libs.pipepipe.extractor) {
+                exclude(group = "com.google.protobuf", module = "protobuf-java")
+            }
         }
         commonMain.dependencies {
             implementation(libs.runtime)
