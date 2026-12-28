@@ -662,7 +662,7 @@ class ChannelArtProvider : ContentProvider() {
         val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val cursor = android.database.MatrixCursor(columns)
         cursor.addRow(
-            columns.map { column ->
+            columns.map<String, Any?> { column ->
                 when (column) {
                     OpenableColumns.DISPLAY_NAME -> file.name
                     OpenableColumns.SIZE -> file.length()
