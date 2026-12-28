@@ -75,6 +75,9 @@ class MainActivity : AppCompatActivity() {
         bound = true
         // Every return to the screen asks; the pass itself runs at most once a day.
         viewModel.runSmartDownloadsIfDue()
+        // The home screen's rows are written from what has been played, so they are refreshed as
+        // the app opens and whenever playback moves on (see HomeChannels.kt).
+        HomeChannels.refresh(this)
     }
 
     override fun onStop() {
@@ -101,6 +104,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun readIntent(intent: Intent?) {
         val intent = intent ?: return
+        // A card of one of the app's home screen channels: the shell plays what it names.
+        if (intent.action == ACTION_TV_CHANNEL) {
+            intent.toChannelPlayRequest()?.let { TvChannelInbox.requests.tryEmit(it) }
+            // Spent: a later recreation from recents must not play the song again.
+            intent.action = Intent.ACTION_MAIN
+            return
+        }
         val data =
             (intent.data ?: intent.getStringExtra(Intent.EXTRA_TEXT)?.toUri())
                 ?.toKmpUriOrNull()

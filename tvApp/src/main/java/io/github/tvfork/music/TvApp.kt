@@ -748,6 +748,24 @@ fun TvApp(viewModel: SharedViewModel) {
         }
     }
 
+    // A card of the app's home screen channels (HomeChannels.kt): "Continue listening" resumes the
+    // song at the place it was left, and a "Your mixes" card starts the radio its song seeds — the
+    // same radio pressing that song does. No phone to ask about, so it plays at once.
+    LaunchedEffect(Unit) {
+        TvChannelInbox.requests.collect { request ->
+            playOnTvHandOver(request.toPlayOnTvRequest())
+            TvChannelInbox.requests.resetReplayCache()
+        }
+    }
+    // The rows are built from the queue and the place left in it, so they are written again a
+    // moment after the playing song changes (the service saves both as it goes).
+    LaunchedEffect(nowPlaying?.track?.videoId) {
+        if (nowPlaying?.track?.videoId != null) {
+            delay(3_000)
+            HomeChannels.refresh(context)
+        }
+    }
+
     // The sign-in, checked every time the TV comes back to the app: a running instance left in the
     // background has been found signed out with the account still stored — SessionGuard puts back
     // whatever was lost, and the page is asked for again when it does.
